@@ -1,0 +1,6 @@
+{
+  "name": "Onyx",
+  "description": "Premium Telegram Mini App with reactor roulette, marketplace, system status dashboard, and operator dossier.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

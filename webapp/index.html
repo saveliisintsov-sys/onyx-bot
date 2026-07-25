@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Onyx</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Syncopate:wght@700;900&display=swap" rel="stylesheet">
+    <link rel="preload" href="onyx_mascot.png" as="image">
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+
+    <div id="splash-screen">
+        <div class="splash-content">
+            <img src="onyx_mascot.png" class="splash-logo" alt="Onyx" onerror="this.style.display='none'">
+            <h1 class="splash-title">ONYX</h1>
+            <div class="modern-loader">
+                <div class="loader-bar"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="ambient-background">
+        <div class="neon-orb orb-1"></div>
+        <div class="neon-orb orb-2"></div>
+        <div class="neon-orb orb-3"></div>
+    </div>
+
+    <div id="inventory-modal" class="inventory-modal" onclick="closeInventory()">
+        <div class="inventory-modal-content" onclick="event.stopPropagation()">
+            <div class="inventory-modal-header">
+                <h3>ИНВЕНТАРЬ</h3>
+                <button class="btn-close-modal" onclick="closeInventory()">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <div id="inventory-grid" class="inventory-grid" style="display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; padding-right: 4px; margin-bottom: 10px;"></div>
+            <div class="inventory-empty-state" id="inventory-empty">
+                Инвентарь пуст.<br>Крутите рулетку, чтобы выбить уникальные артефакты.
+            </div>
+            <div style="font-size: 11px; color: rgba(255, 255, 255, 0.4); text-align: center; margin-top: 15px;">Здесь отображаются все ваши предметы, полученные из рулетки.</div>
+        </div>
+    </div>
+
+    <div id="modal-window" onclick="closeModalWindow()">
+        <div class="modal-window-content" onclick="event.stopPropagation()">
+            <img id="modal-image" class="onyx-win-image" src="" alt="Reward Image"><h3 class="modal-title" id="modal-title">ВНИМАНИЕ</h3>
+            <div class="modal-desc" id="modal-desc">Подпишись на наш канал, чтобы крутить!</div>
+            <button class="btn-modal-action" id="modal-btn" onclick="handleModalAction()">Перейти к каналу</button>
+        </div>
+    </div>
+
+    <div class="app-container">
+        <main class="content-viewport">
+            
+            <div id="page-home" class="app-page">
+                <div id="home-page-container">
+                    <!-- Background Particles -->
+                    <div class="onyx-particles" style="pointer-events: none;"></div>
+
+                    <!-- Liquid Glass & Lens Filters -->
+                    <svg width="0" height="0" style="position: absolute; pointer-events: none;" aria-hidden="true">
+                        <filter id="onyx-liquid-filter" x="-20%" y="-20%" width="140%" height="140%">
+                            <feTurbulence type="fractalNoise" baseFrequency="0.015" numOctaves="2" result="noise" />
+                            <feDisplacementMap in="SourceGraphic" in2="noise" scale="8" xChannelSelector="R" yChannelSelector="G" />
+                        </filter>
+                        <filter id="onyx-lens-filter">
+                            <feImage href="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Cdefs%3E%3CradialGradient id='g'%3E%3Cstop offset='0%25' stop-color='%238080ff'/%3E%3Cstop offset='100%25' stop-color='%23000000'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='50' cy='50' r='50' fill='url(%23g)'/%3E%3C/svg%3E" result="map"/>
+                            <feDisplacementMap in="SourceGraphic" in2="map" scale="20" xChannelSelector="R" yChannelSelector="G"/>
+                        </filter>
+                    </svg>
+
+                    <h1 class="onyx-main-title">ONYX</h1>
+                    
+                    <div class="onyx-card-list">
+                        <!-- Operator Dossier -->
+                        <div class="onyx-card onyx-dossier onyx-breathe" onclick="navigateTo('profile')">
+                            <div class="onyx-outer">
+                                <div class="onyx-inner"></div>
+                            </div>
+                            <div class="onyx-card-content onyx-dossier-content">
+                                <h3 class="onyx-card-title">ПРОФИЛЬ</h3>
+                                <div class="onyx-progress-container">
+                                    <div class="onyx-progress-bar"></div>
+                                </div>
+                            </div>
+                            <img src="onyx_mascot.png" class="onyx-3d-asset" alt="Onyx">
+                        </div>
+
+                        <!-- Inventory Card -->
+                        <div class="onyx-card onyx-breathe" onclick="openScreen('inventory')">
+                            <div class="onyx-outer">
+                                <div class="onyx-inner"></div>
+                            </div>
+                            <div class="onyx-card-content">
+                                <h3 class="onyx-card-title">Инвентарь</h3>
+                            </div>
+                            <img id="img-inventory" src="inventory.png" class="onyx-3d-asset" alt="Inventory">
+                        </div>
+                        
+                        <!-- Roulette Card -->
+                        <div class="onyx-card onyx-breathe" onclick="navigateTo('reactor')">
+                            <div class="onyx-outer">
+                                <div class="onyx-inner"></div>
+                            </div>
+                            <div class="onyx-card-content" style="display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding-left: 20px;">
+                                <h3 class="onyx-card-title" style="margin: 0;">РУЛЕТКА</h3>
+                                <div id="roulette-timer" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; color: #8A2BE2; letter-spacing: -0.2px; font-variant-numeric: tabular-nums; margin-top: 2px; font-family: Syncopate, sans-serif; text-align: left; display: block;">Бесплатно!</div>
+                            </div>
+                            <img id="img-roulette" src="roulette.png" class="onyx-3d-asset" alt="Roulette">
+                        </div>
+
+                        <!-- Crash Card -->
+                        <div class="onyx-card onyx-breathe">
+                            <div class="onyx-outer">
+                                <div class="onyx-inner"></div>
+                            </div>
+                            <div class="onyx-card-content">
+                                <h3 class="onyx-card-title">Coming Soon...</h3>
+                                <div style="font-size: 11px; color: rgba(255, 255, 255, 0.5); font-weight: 300; margin-top: 4px;">Новые функции уже в разработке и появятся в следующих обновлениях.</div>
+                            </div>
+                            <img src="onyx_mascot.png" class="onyx-3d-asset" alt="Onyx">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="page-tasks" class="app-page">
+                <div class="page-title-block"><h2>КВЕСТЫ</h2></div>
+                <div class="tasks-list">
+                    <div class="task-card">
+                        <div class="task-info">
+                            <div class="task-tag">COMMUNITY</div>
+                            <span class="task-name">Подписка на основной канал ONYX</span>
+                            <span class="task-reward">+15 Stars</span>
+                        </div>
+                        <button class="btn-task-action" onclick="performSubscribeTask(this)">Выполнить</button>
+                    </div>
+                    <div class="task-card">
+                        <div class="task-info">
+                            <div class="task-tag activity">ACTIVITY</div>
+                            <span class="task-name">Пригласить 3-х активных друзей</span>
+                            <span class="task-reward">+50 Stars</span>
+                        </div>
+                        <button class="btn-task-action">Проверить</button>
+                    </div>
+                    <div class="task-card" id="task-referral-card">
+                        <div class="task-info">
+                            <div class="task-tag activity">REFERRAL</div>
+                            <span class="task-name" id="task-ref-title">Пригласи друга (0/2)</span>
+                            <span class="task-reward" id="task-ref-reward">Бесплатный прокрут</span>
+                        </div>
+                        <button class="btn-task-action" id="btn-ref-action" onclick="handleReferralAction()">Пригласить</button>
+                    </div>
+                </div>
+            </div>
+
+            
+    <!-- БЛОК 1 (Header) -->
+            <div id="page-reactor" class="app-page active">
+                <!-- БЛОК 1 (Header) -->
+            <div class="reactor-dashboard" style="display: flex; justify-content: space-between; align-items: center; width: 100%;margin-top: 110px;">
+                <div class="balance-pill">
+                    <span id="stars-value">1,250</span>
+                    <img src="telegram_star.png" class="balance-star-icon" alt="stars" onerror="this.style.display='none'">
+                </div>
+                    
+                    <div class="mascot-wrapper" style="position: absolute; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; margin-top: 10px; z-index: 5;">
+                        <span style="font-family: 'Syncopate', sans-serif; font-size: 24px; letter-spacing: 6px; font-weight: 900; text-transform: uppercase; color: #ffffff; margin-bottom: 2px; filter: drop-shadow(0 0 12px rgba(168, 85, 247, 0.6));">ONYX</span>
+                    </div>
+                    
+                <button class="btn-inventory" onclick="openInventory()">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>
+                </button>
+            </div>
+                            
+                <!-- БЛОК 2 (Game Zone) - стили принудительно активированы -->
+            <div class="reactor-space roulette-v2" style="display: flex !important; visibility: visible !important; flex-grow: 1; align-items: center; justify-content: center; width: 100%; overflow: hidden;">
+                <div class="roulette-mask" style="display: block !important; visibility: visible !important; width: 100%; overflow: hidden; position: relative;">
+                    <div id="roulette-track" class="roulette-track"></div>
+                </div>
+            </div>
+
+                <!-- БЛОК 3 (Footer) -->
+            <div class="action-zone" style="display: flex; flex-direction: column; align-items: center; gap: 12px;">
+                <button id="spin-btn" class="btn-core-spin" style="height: 50px; width: 280px; display: flex; align-items: center; justify-content: center;" onclick="startReactor()">БЕСПЛАТНО</button>
+                <div id="spin-timer" style="display: none; font-family: 'Syncopate', sans-serif; font-size: 14px; font-weight: bold; color: #a855f7;">23:59:59</div>
+                <button id="buy-stars-btn" style="background: rgba(255, 255, 255, 0.05); border: 1px solid #a855f7; border-radius: 12px; padding: 8px 16px; color: #fff; font-family: 'Inter', sans-serif; font-weight: 600; font-size: 14px; cursor: pointer; animation: pulse 2s infinite;" onclick="navigateTo('shop')">КУПИТЬ STARS</button>
+            </div>
+            </div>
+
+            <div id="page-shop" class="app-page">
+                <div class="page-title-block"><h2>MARKET</h2></div>
+                <div id="market-container" class="shop-grid"></div>
+            </div>
+
+            <div id="page-profile" class="app-page">
+                <div class="page-title-block"><h2>ПРОФИЛЬ</h2></div>
+                <div id="profile-container" class="profile-details premium-card page-profile-card">
+                    <!-- Верхняя зона в стиле профиля Telegram (Аватарка + Имя + ID) -->
+                    <div class="tg-profile-header">
+                        <div class="tg-avatar-container">
+                            <img id="user-avatar" src="onyx_mascot.png" class="tg-avatar" alt="👤" onerror="this.src='onyx_mascot.png';">
+                        </div>
+                        <div class="tg-user-info">
+                            <h3 id="user-name" class="tg-fullname">Anonymous</h3>
+                            <span id="user-handle" class="tg-username">@username</span>
+                            <span id="user-id" class="tg-userid">ID: 12345678</span>
+                        </div>
+                    </div>
+                    
+                    <!-- Блок статистики с премиальными карточками (Glassmorphism) -->
+                    <div class="stats-grid">
+                        <div class="stat-glass-card">
+                            <img src="telegram_star.png" class="donate-star-icon" alt="Stars">
+                            <div class="stat-meta">
+                                <span class="stat-label">Мои Stars</span>
+                                <span id="profile-stars" class="stat-value">1,250</span>
+                            </div>
+                        </div>
+                        <div class="stat-glass-card">
+                            <div class="stat-icon">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                            </div>
+                            <div class="stat-meta">
+                                <span class="stat-label">Рефералы</span>
+                                <span id="profile-ref-count" class="stat-value">0</span>
+                            </div>
+                        </div>
+                        <div class="stat-glass-card">
+                            <div class="stat-icon">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"></rect><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                            </div>
+                            <div class="stat-meta">
+                                <span class="stat-label">Регистрация</span>
+                                <span id="profile-reg-date" class="stat-value">12.07.2026</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Кнопки Настройки и Поддержка в стиле системных меню Telegram -->
+                    <div class="tg-menu-list">
+                        <button class="tg-menu-item" onclick="openSettings()">
+                            <div class="tg-menu-icon">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                            </div>
+                            <span class="tg-menu-text">Настройки</span>
+                            <div class="tg-menu-arrow">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                            </div>
+                        </button>
+                        <button class="tg-menu-item" onclick="openSupport()">
+                            <div class="tg-menu-icon">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+                            </div>
+                            <span class="tg-menu-text">Поддержка</span>
+                            <div class="tg-menu-arrow">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+
+        <div class="nav-island-container">
+            <button class="nav-island-circle onyx-nav-button" id="nav-item-home" onclick="navigateTo('home')">
+                <div class="onyx-lens-inner"></div>
+                <div class="onyx-nav-content">
+                    <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+                </div>
+            </button>
+            <nav class="bottom-nav-capsule">
+                <div class="nav-indicator-lens onyx-active-banner" id="nav-lens">
+                    <div class="onyx-lens-inner"></div>
+                </div>
+                <button class="nav-item" id="nav-item-tasks" onclick="navigateTo('tasks')">
+                    <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                    <span class="nav-text">Задания</span>
+                </button>
+                <button class="nav-item active" id="nav-item-reactor" onclick="navigateTo('reactor')">
+                    <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path></svg>
+                    <span class="nav-text">Рулетка</span>
+                </button>
+                <button class="nav-item" id="nav-item-shop" onclick="navigateTo('shop')">
+                    <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path><line x1="3" y1="6" x2="21" y2="6"></line><path d="M16 10a4 4 0 0 1-8 0"></path></svg>
+                    <span class="nav-text">Маркет</span>
+                </button>
+            </nav>
+            <button class="nav-island-profile onyx-nav-button" id="nav-item-profile" onclick="navigateTo('profile')">
+                <div class="onyx-lens-inner"></div>
+                <div class="onyx-nav-content">
+                    <div class="avatar-frame">
+                        <img src="telegram_avatar.jpg" class="user-tg-avatar" alt="👤" onerror="this.style.display='none'">
+                    </div>
+                </div>
+            </button>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script>
+    <script type="module" src="main.js"></script>
+</body>
+</html>
+
