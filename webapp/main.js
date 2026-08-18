@@ -83,14 +83,12 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    // Убиваем старый экземпляр перед пересозданием
     if (container.lastAnim) {
         container.lastAnim.destroy();
         container.lastAnim = null;
     }
 
     try {
-        // === ДОБАВЛЕН МАППИНГ ===
         let fetchUrl = url;
         if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[url]) {
             fetchUrl = LOTTIE_MAP[url].lottie || url;
@@ -99,23 +97,19 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
             }
         }
 
-        const response = await fetch(fetchUrl); // Качаем по прямой ссылке на Fragment (.json / .tgs)
+        const response = await fetch(fetchUrl);
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
         
         const arrayBuffer = await response.arrayBuffer();
-        
-        // Проверяем, сжатый ли файл (tgs/gzip) или обычный JSON
         let animationData;
         try {
             const decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
             animationData = JSON.parse(decompressed);
-        } catch (gzipErr) {
-            // Если файл не сжат (обычный .json)
+        } catch (e) {
             const text = new TextDecoder().decode(arrayBuffer);
             animationData = JSON.parse(text);
         }
 
-        // Очищаем лишние тяжелые слои из Fragment JSON для экономии RAM
         if (animationData && animationData.layers) {
             animationData.layers = animationData.layers.filter(layer => {
                 const name = (layer.nm || '').toLowerCase();
@@ -127,11 +121,11 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
             container: container,
             renderer: 'canvas',
             loop: true,
-            autoplay: false, // Включаем по исследованию видимости
+            autoplay: false, // Набор статичным первому кадру
             animationData: animationData,
             rendererSettings: {
                 clearCanvas: true,
-                progressiveLoad: true,
+                progressiveLoad: false, // Выключаем фоновую догрузку
                 subframe: false,
                 preserveAspectRatio: 'xMidYMid meet'
             }
@@ -139,24 +133,27 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
 
         container.lastAnim = anim;
 
-        // Включаем анимацию ТОЛЬКО когда сектор виден
+        // Показываем застывший первый кадр, чтобы подарок выглядел чётко
+        anim.addEventListener('DOMLoaded', () => {
+            anim.goToAndStop(0, true);
+        });
+
+        // Запускаем движение ТОЛЬКО если подарок находится ровно по центру (threshold 0.6)
         if ('IntersectionObserver' in window) {
             if (container.observer) container.observer.disconnect();
 
             const observer = new IntersectionObserver((entries) => {
                 entries.forEach(entry => {
-                    if (entry.isIntersecting) {
+                    if (entry.isIntersecting && entry.intersectionRatio > 0.6) {
                         anim.play();
                     } else {
-                        anim.pause();
+                        anim.goToAndStop(0, true); // На паузу и в 1-й кадр
                     }
                 });
-            }, { threshold: 0.1 });
+            }, { threshold: [0.1, 0.6] });
 
             observer.observe(container);
             container.observer = observer;
-        } else {
-            anim.play();
         }
 
     } catch (e) {
