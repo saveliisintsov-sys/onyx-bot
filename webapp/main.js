@@ -90,13 +90,30 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
     }
 
     try {
-        const response = await fetch(url);
+        // === ДОБАВЛЕН МАППИНГ ===
+        let fetchUrl = url;
+        if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[url]) {
+            fetchUrl = LOTTIE_MAP[url].lottie || url;
+            if (!fallbackUrl && LOTTIE_MAP[url].fallback) {
+                fallbackUrl = LOTTIE_MAP[url].fallback;
+            }
+        }
+
+        const response = await fetch(fetchUrl); // Качаем по прямой ссылке на Fragment (.json / .tgs)
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
         
         const arrayBuffer = await response.arrayBuffer();
-        // Распаковываем tgs/gzip в json
-        const decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
-        const animationData = JSON.parse(decompressed);
+        
+        // Проверяем, сжатый ли файл (tgs/gzip) или обычный JSON
+        let animationData;
+        try {
+            const decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
+            animationData = JSON.parse(decompressed);
+        } catch (gzipErr) {
+            // Если файл не сжат (обычный .json)
+            const text = new TextDecoder().decode(arrayBuffer);
+            animationData = JSON.parse(text);
+        }
 
         // Очищаем лишние тяжелые слои из Fragment JSON для экономии RAM
         if (animationData && animationData.layers) {
@@ -110,7 +127,7 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
             container: container,
             renderer: 'canvas',
             loop: true,
-            autoplay: false, // НЕ запускаем сразу!
+            autoplay: false, // Включаем по исследованию видимости
             animationData: animationData,
             rendererSettings: {
                 clearCanvas: true,
@@ -122,16 +139,16 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
 
         container.lastAnim = anim;
 
-        // Включаем анимацию ТОЛЬКО когда сектор видишь ты (на экране)
+        // Включаем анимацию ТОЛЬКО когда сектор виден
         if ('IntersectionObserver' in window) {
             if (container.observer) container.observer.disconnect();
 
             const observer = new IntersectionObserver((entries) => {
                 entries.forEach(entry => {
                     if (entry.isIntersecting) {
-                        anim.play(); // Виден на экране -> крутим Lottie
+                        anim.play();
                     } else {
-                        anim.pause(); // Ушел за экран -> жестко ставим на паузу
+                        anim.pause();
                     }
                 });
             }, { threshold: 0.1 });
@@ -149,7 +166,6 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
         }
     }
 }
-
 
 // ==========================================
 // НАСТРОЙКИ СЛАЙДЕРА-РУЛЕТКИ (V2)
