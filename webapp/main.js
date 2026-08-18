@@ -79,7 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // ==========================================
 // TGS / LOTTIE ANIMATION LOADER
 // ==========================================
-async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
+async function loadAnimationAsset(containerId, url, fallbackUrl = '', isModal = false) {
     const container = document.getElementById(containerId);
     if (!container) return;
 
@@ -92,9 +92,6 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
         let fetchUrl = url;
         if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[url]) {
             fetchUrl = LOTTIE_MAP[url].lottie || url;
-            if (!fallbackUrl && LOTTIE_MAP[url].fallback) {
-                fallbackUrl = LOTTIE_MAP[url].fallback;
-            }
         }
 
         const response = await fetch(fetchUrl);
@@ -110,51 +107,36 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
             animationData = JSON.parse(text);
         }
 
+        // Очищаем фоновые слои Telegram-подарка
         if (animationData && animationData.layers) {
             animationData.layers = animationData.layers.filter(layer => {
                 const name = (layer.nm || '').toLowerCase();
-                return !name.includes('background') && !name.includes('pattern');
+                return !name.includes('background') && !name.includes('pattern') && !name.includes('color icon');
             });
         }
 
         const anim = lottie.loadAnimation({
             container: container,
             renderer: 'canvas',
-            loop: true,
-            autoplay: false, // Набор статичным первому кадру
+            loop: isModal,      // Зацикливаем ТОЛЬКО в модалке выигрыша
+            autoplay: isModal,  // Крутим анимацию ТОЛЬКО в модалке выигрыша
             animationData: animationData,
             rendererSettings: {
                 clearCanvas: true,
-                progressiveLoad: false, // Выключаем фоновую догрузку
+                progressiveLoad: false,
                 subframe: false,
                 preserveAspectRatio: 'xMidYMid meet'
             }
         });
 
-        container.lastAnim = anim;
-
-        // Показываем застывший первый кадр, чтобы подарок выглядел чётко
-        anim.addEventListener('DOMLoaded', () => {
-            anim.goToAndStop(0, true);
-        });
-
-        // Запускаем движение ТОЛЬКО если подарок находится ровно по центру (threshold 0.6)
-        if ('IntersectionObserver' in window) {
-            if (container.observer) container.observer.disconnect();
-
-            const observer = new IntersectionObserver((entries) => {
-                entries.forEach(entry => {
-                    if (entry.isIntersecting && entry.intersectionRatio > 0.6) {
-                        anim.play();
-                    } else {
-                        anim.goToAndStop(0, true); // На паузу и в 1-й кадр
-                    }
-                });
-            }, { threshold: [0.1, 0.6] });
-
-            observer.observe(container);
-            container.observer = observer;
+        // В ЛЕНТЕ РУЛЕТКИ: просто фиксируем первый кадр (стикер без фона)
+        if (!isModal) {
+            anim.addEventListener('DOMLoaded', () => {
+                anim.goToAndStop(0, true);
+            });
         }
+
+        container.lastAnim = anim;
 
     } catch (e) {
         console.error('Lottie load error:', e);
