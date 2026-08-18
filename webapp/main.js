@@ -83,81 +83,26 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    const defaultFallback = 'telegram_star.png'; // Заглушка, если ничего нет
-    const finalFallback = fallbackUrl || defaultFallback;
+    // Убиваем старый экземпляр перед пересозданием
+    if (container.lastAnim) {
+        container.lastAnim.destroy();
+        container.lastAnim = null;
+    }
 
     try {
-        if (url.endsWith('.json')) {
-            const response = await fetch(url).catch(e => {
-                throw new Error(`Fetch error: ${e.message}`);
-            });
-            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-            const animationData = await response.json();
-            
-            // Remove background, pattern, and color icon layers to keep only the gift and ensure transparency
-            if (animationData && animationData.layers) {
-                animationData.layers = animationData.layers.filter(layer => {
-                    const name = (layer.nm || '').toLowerCase();
-                    return !name.includes('background') && !name.includes('pattern') && !name.includes('color icon');
-                });
-            }
-
-           // 1. Убиваем старую анимацию в этом контейнере
-        if (container.lastAnim) { 
-            container.lastAnim.destroy(); 
-        }
-
-        const anim = lottie.loadAnimation({
-            container: container,
-            renderer: 'canvas',
-            loop: true,
-            autoplay: true,
-            animationData: animationData,
-            rendererSettings: {
-                clearCanvas: true,
-                progressiveLoad: true,
-                subframe: false, // <-- отключаем микрокадры для Android
-                preserveAspectRatio: 'xMidYMid meet'
-            }
-        });
-        
-        // 2. Сохраняем новую анимацию, чтобы удалить её в следующий раз
-        container.lastAnim = anim;
-            
-            anim.addEventListener('DOMLoaded', () => {
-                const fallbackImg = document.getElementById(`fallback-${containerId}`);
-                if (fallbackImg) fallbackImg.style.display = 'none';
-            });
-            
-            if ('IntersectionObserver' in window) {
-                const observer = new IntersectionObserver((entries) => {
-                    entries.forEach(entry => {
-                        if (entry.isIntersecting) {
-                            anim.play();
-                        } else {
-                            anim.pause();
-                        }
-                    });
-                }, { threshold: 0.1 });
-                observer.observe(container);
-            }
-            return;
-        }
-
-        const response = await fetch(url).catch(e => {
-            throw new Error(`Fetch error: ${e.message}`);
-        });
+        const response = await fetch(url);
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+        
         const arrayBuffer = await response.arrayBuffer();
-        // .tgs is gzipped lottie json
+        // Распаковываем tgs/gzip в json
         const decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
         const animationData = JSON.parse(decompressed);
-        
-        // Remove background for .tgs as well just in case
+
+        // Очищаем лишние тяжелые слои из Fragment JSON для экономии RAM
         if (animationData && animationData.layers) {
             animationData.layers = animationData.layers.filter(layer => {
                 const name = (layer.nm || '').toLowerCase();
-                return !name.includes('background') && !name.includes('pattern') && !name.includes('color icon');
+                return !name.includes('background') && !name.includes('pattern');
             });
         }
 
@@ -165,37 +110,43 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
             container: container,
             renderer: 'canvas',
             loop: true,
-            autoplay: true,
+            autoplay: false, // НЕ запускаем сразу!
             animationData: animationData,
             rendererSettings: {
                 clearCanvas: true,
                 progressiveLoad: true,
+                subframe: false,
                 preserveAspectRatio: 'xMidYMid meet'
             }
         });
-        
-        anim.addEventListener('DOMLoaded', () => {
-            const fallbackImg = document.getElementById(`fallback-${containerId}`);
-            if (fallbackImg) fallbackImg.style.display = 'none';
-        });
-        
+
+        container.lastAnim = anim;
+
+        // Включаем анимацию ТОЛЬКО когда сектор видишь ты (на экране)
         if ('IntersectionObserver' in window) {
+            if (container.observer) container.observer.disconnect();
+
             const observer = new IntersectionObserver((entries) => {
                 entries.forEach(entry => {
                     if (entry.isIntersecting) {
-                        anim.play();
+                        anim.play(); // Виден на экране -> крутим Lottie
                     } else {
-                        anim.pause();
+                        anim.pause(); // Ушел за экран -> жестко ставим на паузу
                     }
                 });
             }, { threshold: 0.1 });
+
             observer.observe(container);
+            container.observer = observer;
+        } else {
+            anim.play();
         }
-    } catch (error) {
-        console.error(`Ошибка загрузки анимации: Не удалось получить данные. URL: ${url}`, error);
-        
-        // Удаляем контейнер анимации, если он есть, чтобы он не мешал картинке
-        container.innerHTML = `<img src="${finalFallback}" style="width: 100%; height: 100%; object-fit: contain;" alt="Fallback Asset" onerror="this.src='${defaultFallback}'; this.onerror=null;">`;
+
+    } catch (e) {
+        console.error('Lottie load error:', e);
+        if (fallbackUrl) {
+            container.innerHTML = `<img src="${fallbackUrl}" style="width:100%;height:100%;object-fit:contain;">`;
+        }
     }
 }
 
