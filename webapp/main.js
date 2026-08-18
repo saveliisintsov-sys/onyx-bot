@@ -102,18 +102,27 @@ async function loadAnimationAsset(containerId, url, fallbackUrl = '') {
                 });
             }
 
-            const anim = lottie.loadAnimation({
-                container: container,
-                renderer: 'canvas',
-                loop: true,
-                autoplay: true,
-                animationData: animationData,
-                rendererSettings: {
-                    clearCanvas: true,
-                    progressiveLoad: true,
-                    preserveAspectRatio: 'xMidYMid meet'
-                }
-            });
+           // 1. Убиваем старую анимацию в этом контейнере
+        if (container.lastAnim) { 
+            container.lastAnim.destroy(); 
+        }
+
+        const anim = lottie.loadAnimation({
+            container: container,
+            renderer: 'canvas',
+            loop: true,
+            autoplay: true,
+            animationData: animationData,
+            rendererSettings: {
+                clearCanvas: true,
+                progressiveLoad: true,
+                subframe: false, // <-- отключаем микрокадры для Android
+                preserveAspectRatio: 'xMidYMid meet'
+            }
+        });
+        
+        // 2. Сохраняем новую анимацию, чтобы удалить её в следующий раз
+        container.lastAnim = anim;
             
             anim.addEventListener('DOMLoaded', () => {
                 const fallbackImg = document.getElementById(`fallback-${containerId}`);
