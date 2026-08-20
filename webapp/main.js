@@ -91,17 +91,17 @@ const IMAGE_MAP = {
 // Вспомогательная функция для получения прямого пути к картинке
 function getImageUrl(iconPath) {
     if (!iconPath) return '';
+    
+    // Получаем имя файла из IMAGE_MAP или берем переданное
     const fileName = IMAGE_MAP[iconPath] || iconPath;
     
-    // Если путь уже полный или содержит папку, оставляем как есть
-    if (fileName.startsWith('http') || fileName.startsWith('/') || fileName.startsWith('assets/')) {
+    // Если это внешняя ссылка или уже имеет слэш
+    if (fileName.startsWith('http') || fileName.startsWith('/')) {
         return fileName;
     }
     
-    // Если файлы лежат в папке assets/gifts/, расскоментируй строку ниже:
-    // return `assets/gifts/${fileName}`;
-    
-    return fileName;
+    // Добавляем слэш в начале, чтобы брать файл из webapp/public/
+    return '/' + fileName;
 }
 
 // ==========================================
