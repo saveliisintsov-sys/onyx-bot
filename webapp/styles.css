@@ -1529,3 +1529,34 @@ body {
     top: -15px;
     width: 80px;
 }
+/* ==========================================
+   ФИКС РАЗМЕРА И ПЛОТНОСТИ КАРТОЧЕК РУЛЕТКИ
+   ========================================== */
+
+/* 1. Делаем контейнер крупнее и сжимаем межэлементный отступ */
+.track-item, 
+.roulette-item, 
+[class*="track-item"], 
+[class*="roulette-item"] {
+    min-width: 130px !important;
+    width: 130px !important;
+    height: 130px !important;
+    padding: 0 !important;
+    margin: 0 4px !important; /* Уменьшаем зазор, чтобы элементы стояли кучнее */
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+/* 2. Картинка растягивается на весь контейнер и визуально увеличивается */
+.track-item img, 
+.roulette-item img, 
+[class*="track-item"] img, 
+[class*="roulette-item"] img {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    object-fit: contain !important;
+    transform: scale(1.15) !important; /* Напрямую увеличивает сами иконки */
+}
