@@ -79,71 +79,27 @@ document.addEventListener('DOMContentLoaded', () => {
 // ==========================================
 // TGS / LOTTIE ANIMATION LOADER
 // ==========================================
-async function loadAnimationAsset(containerId, url, fallbackUrl = '', isModal = false) {
+function loadAnimationAsset(containerId, iconPath, fallbackUrl = '', isModal = false) {
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    if (container.lastAnim) {
-        container.lastAnim.destroy();
-        container.lastAnim = null;
+    // Формируем путь к PNG картинке
+    let imageSrc = iconPath;
+
+    // Если в LOTTIE_MAP или конфиге прописаны fallback картинки — берем их
+    if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[iconPath] && LOTTIE_MAP[iconPath].fallback) {
+        imageSrc = LOTTIE_MAP[iconPath].fallback;
+    } else if (fallbackUrl) {
+        imageSrc = fallbackUrl;
     }
 
-    try {
-        let fetchUrl = url;
-        if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[url]) {
-            fetchUrl = LOTTIE_MAP[url].lottie || url;
-        }
-
-        const response = await fetch(fetchUrl);
-        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-        
-        const arrayBuffer = await response.arrayBuffer();
-        let animationData;
-        try {
-            const decompressed = pako.ungzip(new Uint8Array(arrayBuffer), { to: 'string' });
-            animationData = JSON.parse(decompressed);
-        } catch (e) {
-            const text = new TextDecoder().decode(arrayBuffer);
-            animationData = JSON.parse(text);
-        }
-
-        // Очищаем фоновые слои Telegram-подарка
-        if (animationData && animationData.layers) {
-            animationData.layers = animationData.layers.filter(layer => {
-                const name = (layer.nm || '').toLowerCase();
-                return !name.includes('background') && !name.includes('pattern') && !name.includes('color icon');
-            });
-        }
-
-        const anim = lottie.loadAnimation({
-            container: container,
-            renderer: 'canvas',
-            loop: isModal,      // Зацикливаем ТОЛЬКО в модалке выигрыша
-            autoplay: isModal,  // Крутим анимацию ТОЛЬКО в модалке выигрыша
-            animationData: animationData,
-            rendererSettings: {
-                clearCanvas: true,
-                progressiveLoad: false,
-                subframe: false,
-                preserveAspectRatio: 'xMidYMid meet'
-            }
-        });
-
-        // В ЛЕНТЕ РУЛЕТКИ: просто фиксируем первый кадр (стикер без фона)
-        if (!isModal) {
-            anim.addEventListener('DOMLoaded', () => {
-                anim.goToAndStop(0, true);
-            });
-        }
-
-        container.lastAnim = anim;
-
-    } catch (e) {
-        console.error('Lottie load error:', e);
-        if (fallbackUrl) {
-            container.innerHTML = `<img src="${fallbackUrl}" style="width:100%;height:100%;object-fit:contain;">`;
-        }
+    // Добавляем путь assets/gifts/, если путь относительный
+    if (!imageSrc.startsWith('http') && !imageSrc.startsWith('/') && !imageSrc.startsWith('assets/')) {
+        imageSrc = `assets/gifts/${imageSrc}`;
     }
+
+    // Вставляем обычную чистую картинку PNG
+    container.innerHTML = `<img src="${imageSrc}" style="width: 100%; height: 100%; object-fit: contain;" alt="gift">`;
 }
 
 // ==========================================
@@ -187,15 +143,6 @@ const WHEEL_MODES = {
             { type: 'nft', value: 1, label: 'Tama Gadget', iconPath: 'tama_gadget_nft.png', emoji: '👾' }
         ]
     },
-    premium: {
-        price: 300,
-        sectors: [
-            { type: 'nft', value: 1, label: 'Golden Onyx', iconPath: 'gold_nft.png', emoji: '👑' },
-            { type: 'nft', value: 1, label: 'Cyber Car', iconPath: 'cyber_car_nft.png', emoji: '🏎️' },
-            { type: 'stars', value: 500, label: '+500 Stars', iconPath: 'telegram_star.png', emoji: '⭐' },
-            { type: 'nft', value: 1, label: 'Legendary Box', iconPath: 'legendary_box.png', emoji: '🎁' }
-        ]
-    }
 };
 
 // ==========================================
@@ -268,92 +215,41 @@ function buildTrack() {
     track.innerHTML = '';
     trackItems = [];
 
-    // Принудительно делаем трек flex-контейнером, чтобы элементы выстраивались в ряд
+    // Настраиваем контейнер ленты
     track.style.display = 'flex';
     track.style.alignItems = 'center';
-    track.style.height = '180px'; // Подстроено под новую сетку
-    
+    track.style.height = '180px'; // Подстроено под сетку
+
     const numSectors = sectors.length;
-    const repetitions = 35; 
-    
-    const LOTTIE_MAP = {
-        'candycane_nft.png': { lottie: 'https://nft.fragment.com/gift/candycane-48111.lottie.json', fallback: 'https://nft.fragment.com/gift/candycane-48111.medium.jpg' },
-        'tama_gadget_nft.png': { lottie: 'https://nft.fragment.com/gift/tamagadget-111.lottie.json', fallback: 'https://nft.fragment.com/gift/tamagadget-111.medium.jpg' },
-        'valentine_box_nft.png': { lottie: 'https://nft.fragment.com/gift/valentinebox-8517.lottie.json', fallback: 'https://nft.fragment.com/gift/valentinebox-8517.medium.jpg' },
-        'snake_box_nft.png': { lottie: 'https://nft.fragment.com/gift/snakebox-352.lottie.json', fallback: 'https://nft.fragment.com/gift/snakebox-352.medium.jpg' },
-        'snoop_cigar_nft.png': { lottie: 'https://nft.fragment.com/gift/snoopcigar-34069.lottie.json', fallback: 'https://nft.fragment.com/gift/snoopcigar-34069.medium.jpg' },
-        'evil_eye_nft.png': { lottie: 'https://nft.fragment.com/gift/evileye-17000.lottie.json', fallback: 'https://nft.fragment.com/gift/evileye-17000.medium.jpg' },
-        'diamond_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/diamondring-2217.lottie.json', fallback: 'https://nft.fragment.com/gift/diamondring-2217.medium.jpg' },
-        'signet_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/signetring-742.lottie.json', fallback: 'https://nft.fragment.com/gift/signetring-742.medium.jpg' }
-    };
-    
+    const repetitions = 35; // Сколько раз повторяем предметы
+
     for (let r = 0; r < repetitions; r++) {
         sectors.forEach((sector) => {
             const el = document.createElement('div');
             el.className = 'roulette-item';
-            
-            // Жестко задаем размеры и flex-правила, чтобы блоки призов не схлопывались в 0
+
+            // Жестко задаем размеры
             el.style.width = ITEM_WIDTH + 'px';
             el.style.height = '180px';
             el.style.display = 'flex';
             el.style.alignItems = 'center';
             el.style.justifyContent = 'center';
             el.style.flexShrink = '0';
+
+            // --- ДОБАВЛЯЕМ ОБЫЧНУЮ PNG КАРТИНКУ ВМЕСТО LOTTIE ---
+            const img = document.createElement('img');
+            img.src = sector.iconPath; // Берет название из WHEEL_MODES
+            img.style.width = '100px';  // Размер подарка в ленте
+            img.style.height = '100px';
+            img.style.objectFit = 'contain';
             
-            let innerHTML = `<div class="roulette-item-inner" style="display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; background: transparent;">`;
-            
-            let animId = null;
-            let lottieUrl = null;
-            let lottieFallback = null;
-            
-            if (sector.iconPath) {
-                const mappedLottie = LOTTIE_MAP[sector.iconPath];
-                const isAnim = sector.iconPath.endsWith('.tgs') || sector.iconPath.endsWith('.json') || mappedLottie;
-                
-                if (isAnim) {
-                    animId = `roulette-anim-${r}-${Math.random().toString(36).substring(2, 9)}`;
-                    lottieUrl = mappedLottie ? mappedLottie.lottie : sector.iconPath;
-                    lottieFallback = mappedLottie ? mappedLottie.fallback : sector.fallbackImage;
-                    
-                    innerHTML += `
-                        <div style="position: relative; width: 160px; height: 160px;">
-                            ${lottieFallback ? `<img id="fallback-${animId}" src="${lottieFallback}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1;">` : ''}
-                            <div id="${animId}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: transparent; z-index: 2;"></div>
-                        </div>
-                    `;
-                } else {
-                    innerHTML += `<img src="${sector.iconPath}" alt="${sector.label}" style="width: 160px; height: 160px; object-fit: contain; display: block;" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
-                                  <span class="roulette-item-emoji" style="display:none; font-size: 50px;">${sector.emoji}</span>`;
-                }
-            } else {
-                innerHTML += `<span class="roulette-item-emoji" style="font-size: 50px;">${sector.emoji}</span>`;
-            }
-            innerHTML += `</div>`;
-            
-            el.innerHTML = innerHTML;
+            el.appendChild(img);
+            // ----------------------------------------------------
+
             track.appendChild(el);
             trackItems.push(el);
-            
-            if (animId && lottieUrl) {
-                loadAnimationAsset(animId, lottieUrl, lottieFallback);
-            }
         });
     }
-    
-    const baseRepetition = 5;
-    currentTrackPosition = baseRepetition * numSectors * ITEM_WIDTH;
-    updateTrack(currentTrackPosition);
-        const currentSectorIndexForHaptic = Math.floor((currentTrackPosition + ITEM_WIDTH / 2) / ITEM_WIDTH);
-        if (typeof window.lastHapticSector === 'undefined') window.lastHapticSector = currentSectorIndexForHaptic;
-        if (window.lastHapticSector !== currentSectorIndexForHaptic) {
-            window.lastHapticSector = currentSectorIndexForHaptic;
-            try {
-                if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                    window.Telegram.WebApp.HapticFeedback.selectionChanged();
-                }
-            } catch (e) {}
-        }
-
 }
 
 function updateTrack(positionX) {
@@ -423,110 +319,50 @@ function openModalWindow(title, desc, btnText, actionType, sectorOrUrl = null) {
     document.getElementById('modal-btn').innerText = btnText;
     modalActionType = actionType;
     
-    const LOTTIE_MAP = {
-        'candycane_nft.png': { lottie: 'https://nft.fragment.com/gift/candycane-48111.lottie.json', fallback: 'https://nft.fragment.com/gift/candycane-48111.medium.jpg' },
-        'tama_gadget_nft.png': { lottie: 'https://nft.fragment.com/gift/tamagadget-111.lottie.json', fallback: 'https://nft.fragment.com/gift/tamagadget-111.medium.jpg' },
-        'valentine_box_nft.png': { lottie: 'https://nft.fragment.com/gift/valentinebox-8517.lottie.json', fallback: 'https://nft.fragment.com/gift/valentinebox-8517.medium.jpg' },
-        'snake_box_nft.png': { lottie: 'https://nft.fragment.com/gift/snakebox-352.lottie.json', fallback: 'https://nft.fragment.com/gift/snakebox-352.medium.jpg' },
-        'snoop_cigar_nft.png': { lottie: 'https://nft.fragment.com/gift/snoopcigar-34069.lottie.json', fallback: 'https://nft.fragment.com/gift/snoopcigar-34069.medium.jpg' },
-        'evil_eye_nft.png': { lottie: 'https://nft.fragment.com/gift/evileye-17000.lottie.json', fallback: 'https://nft.fragment.com/gift/evileye-17000.medium.jpg' },
-        'diamond_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/diamondring-2217.lottie.json', fallback: 'https://nft.fragment.com/gift/diamondring-2217.medium.jpg' },
-        'signet_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/signetring-742.lottie.json', fallback: 'https://nft.fragment.com/gift/signetring-742.medium.jpg' }
-    };
-    
     const modalImage = document.getElementById('modal-image');
     if (modalImage) {
         let imgContainer = modalImage.parentElement;
-        if (imgContainer.className !== 'modal-image-container') {
-            imgContainer = document.createElement('div');
-            imgContainer.className = 'modal-image-container';
-            imgContainer.style.position = 'relative';
-            imgContainer.style.display = 'flex';
-            imgContainer.style.justifyContent = 'center';
-            modalImage.parentNode.insertBefore(imgContainer, modalImage);
-            imgContainer.appendChild(modalImage);
-        }
         
-        // Remove old animation container if exists
+        // Удаляем старые контейнеры анимации (если они вдруг остались в HTML)
         const oldAnim = document.getElementById('modal-anim-container');
         if (oldAnim) oldAnim.remove();
         const oldAnimWrapper = document.getElementById('modal-anim-wrapper');
         if (oldAnimWrapper) oldAnimWrapper.remove();
         
-        let imageUrl = typeof sectorOrUrl === 'string' ? sectorOrUrl : null;
-        let isAnim = false;
-        let fallbackUrl = null;
-        
-        if (sectorOrUrl && typeof sectorOrUrl === 'object') {
+        // Определяем путь к нашей PNG картинке
+        let imageUrl = null;
+        if (typeof sectorOrUrl === 'string') {
+            imageUrl = sectorOrUrl;
+        } else if (sectorOrUrl && typeof sectorOrUrl === 'object') {
             imageUrl = sectorOrUrl.iconPath;
-            fallbackUrl = sectorOrUrl.fallbackImage;
-        }
-        
-        const mappedLottie = imageUrl ? LOTTIE_MAP[imageUrl] : null;
-        if (mappedLottie) {
-            isAnim = true;
-            fallbackUrl = mappedLottie.fallback;
-            imageUrl = mappedLottie.lottie;
-        } else if (imageUrl && (imageUrl.endsWith('.tgs') || imageUrl.endsWith('.json'))) {
-            isAnim = true;
         }
 
+        // Если картинка есть — просто показываем её
         if (imageUrl) {
-            if (isAnim) {
-                modalImage.style.display = 'none';
-                const animWrapper = document.createElement('div');
-                animWrapper.style.position = 'relative';
-                animWrapper.style.width = '160px';
-                animWrapper.style.height = '160px';
-                animWrapper.className = 'impulse';
-                animWrapper.id = 'modal-anim-wrapper';
-
-                if (fallbackUrl) {
-                    const fallbackImg = document.createElement('img');
-                    fallbackImg.id = 'fallback-modal-anim-container';
-                    fallbackImg.src = fallbackUrl;
-                    fallbackImg.style.position = 'absolute';
-                    fallbackImg.style.top = '0';
-                    fallbackImg.style.left = '0';
-                    fallbackImg.style.width = '100%';
-                    fallbackImg.style.height = '100%';
-                    fallbackImg.style.objectFit = 'contain';
-                    fallbackImg.style.zIndex = '1';
-                    animWrapper.appendChild(fallbackImg);
-                }
-
-                const animContainer = document.createElement('div');
-                animContainer.id = 'modal-anim-container';
-                animContainer.style.position = 'absolute';
-                animContainer.style.top = '0';
-                animContainer.style.left = '0';
-                animContainer.style.width = '100%';
-                animContainer.style.height = '100%';
-                animContainer.style.zIndex = '2';
-                animWrapper.appendChild(animContainer);
-
-                imgContainer.appendChild(animWrapper);
-                loadAnimationAsset('modal-anim-container', imageUrl, fallbackUrl);
-            } else {
-                modalImage.style.display = '';
-                modalImage.src = imageUrl;
-                modalImage.classList.add('show');
-                // Remove impulse to re-trigger
-                modalImage.classList.remove('impulse');
-                // Force reflow
-                void modalImage.offsetWidth;
-                modalImage.classList.add('impulse');
-                modalImage.onerror = () => { modalImage.style.display = 'none'; };
-            }
+            modalImage.style.display = '';
+            modalImage.src = imageUrl;
+            modalImage.classList.add('show');
+            
+            // Перезапускаем твою CSS-анимацию появления (impulse)
+            modalImage.classList.remove('impulse');
+            void modalImage.offsetWidth; // Force reflow (чтобы анимация сработала заново)
+            modalImage.classList.add('impulse');
+            
+            modalImage.onerror = () => { modalImage.style.display = 'none'; };
+            
+            // Запускаем конфетти!
             triggerConfetti(imgContainer);
         } else {
+            // Если картинки нет — прячем элемент
             modalImage.classList.remove('show');
             modalImage.style.display = 'none';
         }
     }
     
+    // Открываем само окно
     document.getElementById('modal-window').classList.add('open');
 }
+
 function triggerConfetti(container) {
     const createBurst = () => {
         const burst = document.createElement('div');
@@ -998,17 +834,7 @@ function renderInventory() {
         console.error("Error reading inventory from localStorage", e);
     }
     
-    const LOTTIE_MAP = {
-        'candycane_nft.png': { lottie: 'https://nft.fragment.com/gift/candycane-48111.lottie.json', fallback: 'https://nft.fragment.com/gift/candycane-48111.medium.jpg' },
-        'tama_gadget_nft.png': { lottie: 'https://nft.fragment.com/gift/tamagadget-111.lottie.json', fallback: 'https://nft.fragment.com/gift/tamagadget-111.medium.jpg' },
-        'valentine_box_nft.png': { lottie: 'https://nft.fragment.com/gift/valentinebox-8517.lottie.json', fallback: 'https://nft.fragment.com/gift/valentinebox-8517.medium.jpg' },
-        'snake_box_nft.png': { lottie: 'https://nft.fragment.com/gift/snakebox-352.lottie.json', fallback: 'https://nft.fragment.com/gift/snakebox-352.medium.jpg' },
-        'snoop_cigar_nft.png': { lottie: 'https://nft.fragment.com/gift/snoopcigar-34069.lottie.json', fallback: 'https://nft.fragment.com/gift/snoopcigar-34069.medium.jpg' },
-        'evil_eye_nft.png': { lottie: 'https://nft.fragment.com/gift/evileye-17000.lottie.json', fallback: 'https://nft.fragment.com/gift/evileye-17000.medium.jpg' },
-        'diamond_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/diamondring-2217.lottie.json', fallback: 'https://nft.fragment.com/gift/diamondring-2217.medium.jpg' },
-        'signet_ring_nft.png': { lottie: 'https://nft.fragment.com/gift/signetring-742.lottie.json', fallback: 'https://nft.fragment.com/gift/signetring-742.medium.jpg' }
-    };
-    
+    // Если инвентарь пуст
     if (inventory.length === 0) {
         grid.style.display = 'none';
         if (emptyState) emptyState.style.display = 'block';
@@ -1016,31 +842,17 @@ function renderInventory() {
         grid.style.display = 'flex';
         if (emptyState) emptyState.style.display = 'none';
         
-        const animationsToLoad = [];
-        
+        // Отрисовываем сетку предметов
         grid.innerHTML = inventory.map((item, index) => {
             const val = getExchangeValue(item);
-            
-            const mappedLottie = item.iconPath ? LOTTIE_MAP[item.iconPath] : null;
-            const isAnim = item.iconPath && (item.iconPath.endsWith('.tgs') || item.iconPath.endsWith('.json') || mappedLottie);
-            const assetId = `inventory-asset-${index}`;
             
             let assetHtml = '';
             if (!item.iconPath || item.iconPath === 'INSERT_TGS_URL' || item.iconPath === '') {
                 console.error(`Missing or broken iconPath for item: ${item.label} (Index: ${index})`, item);
                 assetHtml = `<div class="inventory-item-asset placeholder-item" style="background: rgba(255,255,255,0.05); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px;"></div>`;
-            } else if (isAnim) {
-                const lottieUrl = mappedLottie ? mappedLottie.lottie : item.iconPath;
-                const fallbackUrl = mappedLottie ? mappedLottie.fallback : item.fallbackImage;
-                assetHtml = `
-                    <div class="inventory-item-asset" style="position: relative; background: transparent;">
-                        ${fallbackUrl ? `<img id="fallback-${assetId}" src="${fallbackUrl}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1;">` : ''}
-                        <div id="${assetId}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2;"></div>
-                    </div>
-                `;
-                animationsToLoad.push({ id: assetId, url: lottieUrl, fallback: fallbackUrl });
             } else {
-                assetHtml = `<img src="${item.iconPath}" class="inventory-item-asset" alt="${item.label}" onerror="console.error('Failed to load image asset: ' + this.src)">`;
+                // Прямая вставка PNG картинки
+                assetHtml = `<img src="${item.iconPath}" class="inventory-item-asset" alt="${item.label}" style="width: 100%; height: 100%; object-fit: contain;" onerror="console.error('Failed to load image asset: ' + this.src)">`;
             }
             
             return `
@@ -1053,11 +865,6 @@ function renderInventory() {
                 </div>
             `;
         }).join('');
-        
-        // Trigger animations
-        animationsToLoad.forEach(anim => {
-            loadAnimationAsset(anim.id, anim.url, anim.fallback);
-        });
     }
 }
 
