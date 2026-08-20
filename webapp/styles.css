@@ -1560,3 +1560,43 @@ body {
     object-fit: contain !important;
     transform: scale(1.15) !important; /* Напрямую увеличивает сами иконки */
 }
+/* ==========================================
+   НАСТРОЙКА РУЛЕТКИ (ОТСТУПЫ И ЗАТЕМНЕНИЕ)
+   ========================================== */
+
+/* 1. Контейнер всей рулетки: добавляем затемнение по краям */
+.roulette-container, 
+.roulette-track-wrapper,
+[class*="roulette-container"] {
+    position: relative !important;
+    overflow: hidden !important;
+    /* Плавный размытый градиент по левому и правому краю */
+    mask-image: linear-gradient(to right, transparent 0%, black 15%, black 85%, transparent 100%) !important;
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 15%, black 85%, transparent 100%) !important;
+}
+
+/* 2. Карточки предметов: увеличиваем расстояние между ними */
+.track-item, 
+.roulette-item, 
+[class*="track-item"], 
+[class*="roulette-item"] {
+    min-width: 140px !important;
+    width: 140px !important;
+    height: 140px !important;
+    margin: 0 12px !important; /* Увеличили боковой зазор с 4px до 12px */
+    padding: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+
+/* 3. Картинки внутри */
+.track-item img, 
+.roulette-item img, 
+[class*="track-item"] img, 
+[class*="roulette-item"] img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: contain !important;
+    transform: scale(1.1) !important;
+}
