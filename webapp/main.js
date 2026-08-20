@@ -75,31 +75,46 @@ document.addEventListener('DOMContentLoaded', () => {
     updateTimer();
 });
 
+const IMAGE_MAP = {
+    'candycane_nft.png': 'candycane_nft.png',
+    'tama_gadget_nft.png': 'tama_gadget_nft.png',
+    'valentine_box_nft.png': 'valentine_box_nft.png',
+    'snake_box_nft.png': 'snake_box_nft.png',
+    'snoop_cigar_nft.png': 'snoop_cigar_nft.png',
+    'evil_eye_nft.png': 'evil_eye_nft.png',
+    'diamond_ring_nft.png': 'diamond_ring_nft.png',
+    'signet_ring_nft.png': 'signet_ring_nft.png',
+    'telegram_star.png': 'telegram_star.png',
+    'lucky_ticket.png': 'lucky_ticket.png'
+};
+
+// Вспомогательная функция для получения прямого пути к картинке
+function getImageUrl(iconPath) {
+    if (!iconPath) return '';
+    const fileName = IMAGE_MAP[iconPath] || iconPath;
+    
+    // Если путь уже полный или содержит папку, оставляем как есть
+    if (fileName.startsWith('http') || fileName.startsWith('/') || fileName.startsWith('assets/')) {
+        return fileName;
+    }
+    
+    // Если файлы лежат в папке assets/gifts/, расскоментируй строку ниже:
+    // return `assets/gifts/${fileName}`;
+    
+    return fileName;
+}
 
 // ==========================================
-// TGS / LOTTIE ANIMATION LOADER
+// IMAGE LOADER (Вместо Lottie)
 // ==========================================
 function loadAnimationAsset(containerId, iconPath, fallbackUrl = '', isModal = false) {
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    // Формируем путь к PNG картинке
-    let imageSrc = iconPath;
+    const imageSrc = getImageUrl(iconPath || fallbackUrl);
 
-    // Если в LOTTIE_MAP или конфиге прописаны fallback картинки — берем их
-    if (typeof LOTTIE_MAP !== 'undefined' && LOTTIE_MAP[iconPath] && LOTTIE_MAP[iconPath].fallback) {
-        imageSrc = LOTTIE_MAP[iconPath].fallback;
-    } else if (fallbackUrl) {
-        imageSrc = fallbackUrl;
-    }
-
-    // Добавляем путь assets/gifts/, если путь относительный
-    if (!imageSrc.startsWith('http') && !imageSrc.startsWith('/') && !imageSrc.startsWith('assets/')) {
-        imageSrc = `assets/gifts/${imageSrc}`;
-    }
-
-    // Вставляем обычную чистую картинку PNG
-    container.innerHTML = `<img src="${imageSrc}" style="width: 100%; height: 100%; object-fit: contain;" alt="gift">`;
+    // Вставляем чистую PNG картинку
+    container.innerHTML = `<img src="${imageSrc}" style="width: 100%; height: 100%; object-fit: contain;" alt="gift" onerror="console.error('Ошибка загрузки:', this.src)">`;
 }
 
 // ==========================================
@@ -323,43 +338,43 @@ function openModalWindow(title, desc, btnText, actionType, sectorOrUrl = null) {
     if (modalImage) {
         let imgContainer = modalImage.parentElement;
         
-        // Удаляем старые контейнеры анимации (если они вдруг остались в HTML)
+        // Удаляем устаревшие элементы Lottie
         const oldAnim = document.getElementById('modal-anim-container');
         if (oldAnim) oldAnim.remove();
         const oldAnimWrapper = document.getElementById('modal-anim-wrapper');
         if (oldAnimWrapper) oldAnimWrapper.remove();
         
-        // Определяем путь к нашей PNG картинке
-        let imageUrl = null;
+        // Извлекаем название и прогоняем через getImageUrl
+        let iconPath = null;
         if (typeof sectorOrUrl === 'string') {
-            imageUrl = sectorOrUrl;
+            iconPath = sectorOrUrl;
         } else if (sectorOrUrl && typeof sectorOrUrl === 'object') {
-            imageUrl = sectorOrUrl.iconPath;
+            iconPath = sectorOrUrl.iconPath;
         }
 
-        // Если картинка есть — просто показываем её
+        const imageUrl = getImageUrl(iconPath);
+
         if (imageUrl) {
             modalImage.style.display = '';
             modalImage.src = imageUrl;
             modalImage.classList.add('show');
             
-            // Перезапускаем твою CSS-анимацию появления (impulse)
+            // Плавный анимационный импульс
             modalImage.classList.remove('impulse');
-            void modalImage.offsetWidth; // Force reflow (чтобы анимация сработала заново)
+            void modalImage.offsetWidth;
             modalImage.classList.add('impulse');
             
             modalImage.onerror = () => { modalImage.style.display = 'none'; };
             
-            // Запускаем конфетти!
-            triggerConfetti(imgContainer);
+            if (typeof triggerConfetti === 'function') {
+                triggerConfetti(imgContainer);
+            }
         } else {
-            // Если картинки нет — прячем элемент
             modalImage.classList.remove('show');
             modalImage.style.display = 'none';
         }
     }
     
-    // Открываем само окно
     document.getElementById('modal-window').classList.add('open');
 }
 
@@ -834,7 +849,6 @@ function renderInventory() {
         console.error("Error reading inventory from localStorage", e);
     }
     
-    // Если инвентарь пуст
     if (inventory.length === 0) {
         grid.style.display = 'none';
         if (emptyState) emptyState.style.display = 'block';
@@ -842,17 +856,16 @@ function renderInventory() {
         grid.style.display = 'flex';
         if (emptyState) emptyState.style.display = 'none';
         
-        // Отрисовываем сетку предметов
         grid.innerHTML = inventory.map((item, index) => {
-            const val = getExchangeValue(item);
+            // Получаем точный путь к PNG через нашу единую функцию
+            const imageSrc = getImageUrl(item.iconPath);
             
             let assetHtml = '';
-            if (!item.iconPath || item.iconPath === 'INSERT_TGS_URL' || item.iconPath === '') {
+            if (!imageSrc) {
                 console.error(`Missing or broken iconPath for item: ${item.label} (Index: ${index})`, item);
                 assetHtml = `<div class="inventory-item-asset placeholder-item" style="background: rgba(255,255,255,0.05); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px;"></div>`;
             } else {
-                // Прямая вставка PNG картинки
-                assetHtml = `<img src="${item.iconPath}" class="inventory-item-asset" alt="${item.label}" style="width: 100%; height: 100%; object-fit: contain;" onerror="console.error('Failed to load image asset: ' + this.src)">`;
+                assetHtml = `<img src="${imageSrc}" class="inventory-item-asset" alt="${item.label}" style="width: 100%; height: 100%; object-fit: contain;" onerror="console.error('Failed to load image asset: ' + this.src)">`;
             }
             
             return `
