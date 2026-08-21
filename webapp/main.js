@@ -483,7 +483,7 @@ function performSubscribeTask(btn) {
     openModalWindow("ПОДПИСКА", "🔥 Подписка подтверждена! Получено +15 Stars.", "ОТЛИЧНО", "close");
 }
 
-function startReactor() {
+async function startReactor() { // 1. ДОБАВЛЕН async!
     // Вызов тактильного отклика Telegram Haptic Feedback
     try {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
@@ -510,7 +510,37 @@ function startReactor() {
         openModalWindow("ОШИБКА", "Недостаточно ⭐️ для запуска рулетки!", "ЗАКРЫТЬ", "close");
         return;
     }
-    
+
+    isSpinning = true; // Блокируем сразу, чтобы не накликали 10 раз
+
+    // 2. ПОЛУЧАЕМ ID И ОТПРАВЛЯЕМ ЗАПРОС НА БЭКЕНД
+    const tg = window.Telegram?.WebApp;
+    const userId = tg?.initDataUnsafe?.user?.id || 123456789; // Тестовый ID, если зашли через браузер
+
+    const endpoint = freeSpinAvailable ? '/spin/free' : '/spin/paid'; // Поставь тут полный URL, если фронт на Vercel
+    let serverData;
+
+    try {
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: userId })
+        });
+        serverData = await response.json();
+
+        if (serverData.status !== 'success') {
+            isSpinning = false;
+            openModalWindow("ОШИБКА", serverData.message, "ЗАКРЫТЬ", "close");
+            return; // Прерываем крутку, если бэкенд не пустил
+        }
+    } catch (error) {
+        console.error("Ошибка соединения с бэкендом:", error);
+        isSpinning = false;
+        openModalWindow("ОШИБКА", "Сервер недоступен", "ЗАКРЫТЬ", "close");
+        return;
+    }
+
+    // 3. Бэкенд одобрил! Списываем баланс визуально
     currentStars -= price;
     document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
     
@@ -523,7 +553,6 @@ function startReactor() {
         updateTimer();
     }
     
-    isSpinning = true;
     trackItems.forEach(item => {
         const inner = item.querySelector('.roulette-item-inner');
         if (inner) inner.style.transform = 'translate3d(0, 0px, 0)';
@@ -531,7 +560,43 @@ function startReactor() {
     const currentSectors = WHEEL_MODES[currentMode].sectors;
     const numSectors = currentSectors.length;
     
-    const targetSectorIndex = Math.floor(Math.random() * numSectors); 
+    // 4. СВЯЗЫВАЕМ ОТВЕТ СЕРВЕРА С РУЛЕТКОЙ
+    let targetSectorIndex = 0; 
+    
+    if (serverData.reward_type === 'nft_gift') {
+        // Сервер сказал, что выпал NFT. Ищем все сектора с type === 'nft'
+        const nftIndexes = currentSectors
+            .map((s, idx) => ({ type: s.type, index: idx }))
+            .filter(s => s.type === 'nft');
+            
+        if (nftIndexes.length > 0) {
+            // Выбираем случайную картинку NFT на колесе
+            const randomNft = nftIndexes[Math.floor(Math.random() * nftIndexes.length)];
+            targetSectorIndex = randomNft.index;
+        }
+    } else {
+        // Утешительный приз — звезды. Ищем сектора с type === 'stars'
+        const starIndexes = currentSectors
+            .map((s, idx) => ({ type: s.type, value: s.value, index: idx }))
+            .filter(s => s.type === 'stars');
+            
+        // Пытаемся найти сектор, где value (например, 50) совпадает с тем, что выдал сервер (serverData.amount)
+        const exactMatch = starIndexes.filter(s => s.value === serverData.amount);
+        
+        if (exactMatch.length > 0) {
+            // Если есть точное совпадение (например, сервер выдал 50 и есть сектор на 50)
+            const randomExact = exactMatch[Math.floor(Math.random() * exactMatch.length)];
+            targetSectorIndex = randomExact.index;
+        } else if (starIndexes.length > 0) {
+            // Если бэкенд выдал нестандартное число (например, 15), крутим на любой сектор со звездами
+            const randomStar = starIndexes[Math.floor(Math.random() * starIndexes.length)];
+            targetSectorIndex = randomStar.index;
+        }
+    }
+    
+    if (targetSectorIndex === -1) targetSectorIndex = 0; // Защита от ошибок
+    
+    // Оставляем твою красивую математику анимации без изменений
     const spinRepetitions = 15;
     const startPositionX = currentTrackPosition;
     
@@ -554,6 +619,10 @@ function startReactor() {
             return 0.5 + 0.5 * elastic;
         }
     }
+
+    // Сохрани serverData куда-нибудь глобально, чтобы в функции 
+    // завершения анимации ты мог показать модалку с текстом: serverData.message
+    window.lastSpinResult = serverData;
 
     function animateWheel(now) {
         const elapsed = now - startTime;
@@ -632,17 +701,20 @@ function processWin(sector) {
     const container = document.querySelector(".reactor-space.roulette-v2");
     if (container) triggerParticleExplosion(container);
     
+    // Берём готовый текст сообщения от бэкенда (или подставляем запасной вариант)
+    const winMessage = window.lastSpinResult?.message || ("Вам начислено " + sector.label + "!");
+    
     if (sector.type === 'stars') {
         currentStars += sector.value;
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
-        openModalWindow("Вы выиграли!", "Вам начислено " + sector.label + "!", "Забрать приз", "claim_prize", sector);
+        openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'ticket') {
         currentStars += 10; 
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
-        openModalWindow("Вы выиграли!", "🎫 Выбили Lucky Ticket! Прокрутка компенсирована — вращайте рулетку снова!", "Забрать приз", "claim_prize", sector);
+        openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'nft') {
         if (typeof addToInventory === 'function') addToInventory(sector);
-        openModalWindow("Вы выиграли!", "🔥 Отлично! Выигран артефакт: " + sector.label + "! Проверьте ваш инвентарь.", "Забрать приз", "claim_prize", sector);
+        openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     }
 }
 
