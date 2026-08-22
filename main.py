@@ -25,7 +25,7 @@ app.add_middleware(
 )
 
 # 3. Инициализация Telegram Бота
-BOT_TOKEN = "8641214239:AAGybmGPN3i7lHY6uJwx8_MUNhKvZ-_9MDM"
+BOT_TOKEN = "8641214239:AAGlZ3fJYh0TgT2F_Axc1tcekh5cYnekZps"
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
