@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 import asyncio
 import logging
+import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from aiogram import Bot, Dispatcher
 
@@ -25,7 +25,7 @@ app.add_middleware(
 )
 
 # 3. Инициализация Telegram Бота
-BOT_TOKEN = "8641214239:AAGlZ3fJYh0TgT2F_Axc1tcekh5cYnekZps"
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8641214239:AAGlZ3fJYh0TgT2F_Axc1tcekh5cYnekZps")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
@@ -66,11 +66,7 @@ async def spin_paid(req: Request):
     result = handle_paid_spin(int(user_id))
     return result
 
-# 5. --- Монтирование статики ---
-# ВАЖНО: монтируем статику в самом конце кода перед запуском!
-app.mount("/", StaticFiles(directory="webapp", html=True), name="static")
-
-# 6. Запуск бота при старте FastAPI
+# 5. Запуск бота при старте FastAPI
 @app.on_event("startup")
 async def on_startup():
     logging.basicConfig(level=logging.INFO)

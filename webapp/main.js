@@ -517,7 +517,7 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
     const tg = window.Telegram?.WebApp;
     const userId = tg?.initDataUnsafe?.user?.id || 123456789; // Тестовый ID, если зашли через браузер
 
-    const endpoint = freeSpinAvailable ? '/spin/free' : '/spin/paid'; // Поставь тут полный URL, если фронт на Vercel
+    const endpoint = freeSpinAvailable ? '/api/spin/free' : '/api/spin/paid';
     let serverData;
 
     try {

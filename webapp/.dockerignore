@@ -1,0 +1,31 @@
+# Node
+node_modules/
+package-lock.json
+package.json
+vite.config.ts
+tsconfig.json
+
+# Patch scripts and dev tools
+*.cjs
+*.py
+patch.js
+optimize.cjs
+optimize_more.cjs
+README.md
+metadata.json
+
+# Databases and binaries
+*.db
+onyx
+
+# Git
+.git/
+.gitignore
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+Dockerfile
+.dockerignore
