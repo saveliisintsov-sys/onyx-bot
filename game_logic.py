@@ -62,6 +62,7 @@ def handle_free_spin(user_id: int):
             'status': 'success',
             'reward_type': 'currency',
             'amount': round(reward, 2),
+            'new_balance': round(user.balance, 2),
             'message': 'Бесплатный прокрут! Выпали игровые звезды.',
         }
     except Exception as e:
@@ -100,6 +101,7 @@ def handle_paid_spin(user_id: int):
                 'status': 'success',
                 'reward_type': 'nft_gift',
                 'amount': 1,
+                'new_balance': round(user.balance, 2),
                 'message': '🔥 ДЖЕКПОТ! Вы сорвали эксклюзивный NFT-подарок!',
             }
 
@@ -113,6 +115,7 @@ def handle_paid_spin(user_id: int):
             'status': 'success',
             'reward_type': 'currency',
             'amount': round(reward, 2),
+            'new_balance': round(user.balance, 2),
             'message': 'Вы выиграли игровые звезды. Крутите еще!',
         }
     except Exception as e:

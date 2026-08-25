@@ -506,10 +506,9 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
         price = 0;
     }
     
-    if (currentStars < price) {
-        openModalWindow("ОШИБКА", "Недостаточно ⭐️ для запуска рулетки!", "ЗАКРЫТЬ", "close");
-        return;
-    }
+    // Сервер является источником правды по балансу.
+    // НЕ блокируем платный прокрут из-за устаревшего локального баланса:
+    // если звёзд реально не хватает, бэкенд вернёт ошибку, которую мы покажем выше.
 
     isSpinning = true; // Блокируем сразу, чтобы не накликали 10 раз
 
@@ -540,9 +539,18 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
         return;
     }
 
-    // 3. Бэкенд одобрил! Списываем баланс визуально
-    currentStars -= price;
-    document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
+    // 3. Бэкенд одобрил! Синхронизируем локальный баланс с ответом сервера
+    if (typeof serverData.new_balance !== 'undefined' && serverData.new_balance !== null) {
+        currentStars = serverData.new_balance;
+    } else {
+        // Если сервер не вернул баланс, списываем визуально
+        currentStars -= price;
+    }
+    if (typeof updateStarsDisplay === 'function') {
+        updateStarsDisplay();
+    } else {
+        document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
+    }
     
     if (freeSpinAvailable) {
         freeSpinAvailable = false;
@@ -705,14 +713,27 @@ function processWin(sector) {
     const winMessage = window.lastSpinResult?.message || ("Вам начислено " + sector.label + "!");
     
     if (sector.type === 'stars') {
-        currentStars += sector.value;
+        // Берём точный баланс с сервера, если он доступен
+        if (typeof window.lastSpinResult?.new_balance === 'number') {
+            currentStars = window.lastSpinResult.new_balance;
+        } else {
+            currentStars += sector.value;
+        }
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'ticket') {
-        currentStars += 10; 
+        if (typeof window.lastSpinResult?.new_balance === 'number') {
+            currentStars = window.lastSpinResult.new_balance;
+        } else {
+            currentStars += 10;
+        }
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'nft') {
+        // Для NFT-подарка баланс уже списан сервером за прокрут
+        if (typeof window.lastSpinResult?.new_balance === 'number') {
+            currentStars = window.lastSpinResult.new_balance;
+        }
         if (typeof addToInventory === 'function') addToInventory(sector);
         openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     }
@@ -1036,61 +1057,88 @@ function renderShop() {
     shopContainer.innerHTML = donateHtml + productsHtml;
 }
 
-function purchaseWithStars(itemId) {
+async function purchaseWithStars(itemId) {
     const product = shopProducts.find(p => p.id === itemId);
     if (!product) return;
     
-    // Здесь будет вызов Telegram.WebApp.openInvoice
-    console.log("Ожидание оплаты Telegram Stars для товара: " + product.name);
-    
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openInvoice) {
-            window.Telegram.WebApp.openInvoice('https://t.me/invoice/booster_placeholder', function(status) {
-                console.log("Статус оплаты Telegram Stars:", status);
-                if (status === 'paid') {
-                    // Обработка успешного платежа
-                }
-            });
-        }
-    } catch (e) {
-        console.warn("Telegram openInvoice is not supported in this environment:", e);
-    }
+    const tg = window.Telegram?.WebApp;
+    const userId = tg?.initDataUnsafe?.user?.id || 123456789;
 
-    // Имитируем успешную покупку через 800мс
-    setTimeout(() => {
-        if (currentStars < product.price) {
-            openModalWindow("ОШИБКА", `Недостаточно ⭐️ для покупки ${product.name}!`, "ЗАКРЫТЬ", "close");
+    try {
+        // 1. Запрашиваем invoice_link у бэкенда
+        const response = await fetch('/api/buy-stars', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: userId, amount: product.price })
+        });
+        const data = await response.json();
+
+        if (data.status !== 'success' || !data.invoice_link) {
+            openModalWindow("ОШИБКА", data.message || "Не удалось создать счёт для оплаты.", "ЗАКРЫТЬ", "close");
             return;
         }
-        currentStars -= product.price;
-        document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
-        
-        try {
-            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-            }
-        } catch (hapticError) {}
 
-        openModalWindow("УСПЕШНО", `Куплен бустер: ${product.name}!\nАктивировано: ${product.description}.`, "ОТЛИЧНО", "close");
-    }, 800);
+        // 2. Открываем нативный invoice-модал Telegram
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openInvoice) {
+            window.Telegram.WebApp.openInvoice(data.invoice_link, (status) => {
+                if (status === 'paid') {
+                    // Платёж прошёл — списываем локально (сервер зачислит через successful_payment)
+                    currentStars -= product.price;
+                    if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+                    try {
+                        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+                            window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
+                        }
+                    } catch (hapticError) {}
+                    openModalWindow("УСПЕШНО", `Куплен бустер: ${product.name}!\nАктивировано: ${product.description}.`, "ОТЛИЧНО", "close");
+                } else {
+                    openModalWindow("ОШИБКА", "Оплата отменена или не удалась.", "ЗАКРЫТЬ", "close");
+                }
+            });
+        } else {
+            // Демо-режим вне Telegram
+            currentStars -= product.price;
+            if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+            openModalWindow("УСПЕШНО", `[DEMO] Куплен бустер: ${product.name}!`, "ОТЛИЧНО", "close");
+        }
+    } catch (e) {
+        console.error("Ошибка при покупке Stars:", e);
+        openModalWindow("ОШИБКА", "Сервер недоступен. Попробуйте позже.", "ЗАКРЫТЬ", "close");
+    }
 }
 
-function initiatePayment(amount) {
+async function initiatePayment(amount) {
     console.log("Запрос на покупку: " + amount + " Stars");
-    
-    // В реальном продакшене invoice_link генерируется на сервере с помощью Telegram Bot API (createInvoiceLink)
-    // Здесь мы используем тестовый плейсхолдер ссылки для демонстрации
-    const invoice_link = "https://t.me/invoice/stars_pack_" + amount;
+
+    const tg = window.Telegram?.WebApp;
+    const userId = tg?.initDataUnsafe?.user?.id || 123456789;
 
     try {
+        // 1. Запрашиваем invoice_link у бэкенда
+        const response = await fetch('/api/buy-stars', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: userId, amount: amount })
+        });
+        const data = await response.json();
+
+        if (data.status !== 'success' || !data.invoice_link) {
+            openModalWindow("ОШИБКА", data.message || "Не удалось создать счёт для оплаты.", "ЗАКРЫТЬ", "close");
+            return;
+        }
+
+        // 2. Открываем нативный invoice-модал Telegram
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openInvoice) {
-            // Здесь будет вызов Telegram WebApp API для оплаты
-            window.Telegram.WebApp.openInvoice(invoice_link, (status) => {
+            window.Telegram.WebApp.openInvoice(data.invoice_link, (status) => {
                 if (status === 'paid') {
                     currentStars += amount;
-                    const starsValElem = document.getElementById('stars-value');
-                    if (starsValElem) {
-                        starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+                    if (typeof updateStarsDisplay === 'function') {
+                        updateStarsDisplay();
+                    } else {
+                        const starsValElem = document.getElementById('stars-value');
+                        if (starsValElem) {
+                            starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+                        }
                     }
                     openModalWindow("УСПЕШНО", `Оплата прошла успешно! +${amount} Stars начислены.`, "ОТЛИЧНО", "close");
                 } else {
@@ -1098,17 +1146,22 @@ function initiatePayment(amount) {
                 }
             });
         } else {
-            // Имитируем успешное пополнение баланса в демо-режиме (вне Telegram)
+            // Демо-режим вне Telegram: invoice_link просто логируем
+            console.log("Invoice link (demo):", data.invoice_link);
             currentStars += amount;
-            const starsValElem = document.getElementById('stars-value');
-            if (starsValElem) {
-                starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+            if (typeof updateStarsDisplay === 'function') {
+                updateStarsDisplay();
+            } else {
+                const starsValElem = document.getElementById('stars-value');
+                if (starsValElem) {
+                    starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+                }
             }
             openModalWindow("УСПЕШНО", `[DEMO] Оплата прошла успешно! +${amount} Stars начислены.`, "ОТЛИЧНО", "close");
         }
     } catch (e) {
-        console.error("Ошибка вызова Telegram WebApp API:", e);
-        openModalWindow("ОШИБКА", "Ошибка при взаимодействии с Telegram API.", "ЗАКРЫТЬ", "close");
+        console.error("Ошибка при создании инвойса Stars:", e);
+        openModalWindow("ОШИБКА", "Сервер недоступен. Попробуйте позже.", "ЗАКРЫТЬ", "close");
     }
 }
 

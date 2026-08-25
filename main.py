@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from aiogram import Bot, Dispatcher
+from aiogram.types import LabeledPrice
 
 # Импортируем роутер из нашего bot.py
 from bot import router as bot_router
@@ -37,10 +38,33 @@ class InvoiceRequest(BaseModel):
     user_id: int
     stars_amount: int
 
+class BuyStarsRequest(BaseModel):
+    user_id: int
+    amount: int
+
 @app.post("/create-stars-invoice")
 async def create_stars_invoice(req: InvoiceRequest):
     # Логика создания инвойса Stars
     return {"status": "ok", "message": "Счет создан", "user": req.user_id}
+
+@app.post("/buy-stars")
+async def buy_stars(req: BuyStarsRequest):
+    """Создание счёта Telegram Stars через create_invoice_link.
+    Параметры для Stars СТРОГО: currency="XTR", provider_token="".
+    """
+    amount = req.amount
+    if amount <= 0:
+        return {"status": "error", "message": "Некорректная сумма Stars"}
+
+    invoice_link = await bot.create_invoice_link(
+        title="Stars Top-up",
+        description=f"Покупка {amount} Stars для игры ONYX",
+        payload=f"buy_stars_{req.user_id}_{amount}",
+        currency="XTR",
+        provider_token="",
+        prices=[LabeledPrice(label="Stars", amount=amount)],
+    )
+    return {"status": "success", "invoice_link": invoice_link}
 
 @app.post("/spin/free")
 async def spin_free(req: Request):
