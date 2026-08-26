@@ -16,7 +16,7 @@ class User(Base):
 
     id = Column(BigInteger, primary_key=True)  # Telegram ID
     username = Column(String, nullable=True)
-    balance = Column(Float, default=0.0)  # Внутренняя игровая валюта
+    balance = Column(Float, nullable=False, default=0.0)  # Баланс Stars (новый пользователь получает строго 0)
     invite_count = Column(Integer, default=0)  # Счетчик рефералов
 
 

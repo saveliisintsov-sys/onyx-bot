@@ -84,10 +84,19 @@ async def process_pre_checkout_query(pre_checkout_query: types.PreCheckoutQuery)
 @router.message(F.successful_payment)
 async def process_successful_payment(message: types.Message):
     stars_paid = message.successful_payment.total_amount
-    
-    # Оборачиваем process_donation в to_thread, если внутри нее идут синхронные запросы к БД
-    await asyncio.to_thread(process_donation, message.from_user.id, float(stars_paid))
-    
-    await message.answer(
-        f'Оплата прошла успешно! {stars_paid} игровых звезд зачислены на ваш баланс. ⭐'
-    )
+
+    # process_donation работает с БД синхронно — выносим в отдельный поток.
+    # Она прибавляет купленное количество Stars (stars_paid) к user.balance
+    # и возвращает новый актуальный баланс.
+    new_balance = await asyncio.to_thread(process_donation, message.from_user.id, float(stars_paid))
+
+    if new_balance is not None:
+        await message.answer(
+            f'Оплата прошла успешно! +{stars_paid} ⭐ зачислены на ваш баланс.\n'
+            f'Актуальный баланс: {new_balance} ⭐'
+        )
+    else:
+        await message.answer(
+            f'Оплата прошла успешно! +{stars_paid} ⭐.\n'
+            f'Баланс в приложении обновится в течение минуты.'
+        )

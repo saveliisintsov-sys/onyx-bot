@@ -2,6 +2,8 @@
 import asyncio
 import logging
 import os
+from typing import Optional
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -12,6 +14,8 @@ from aiogram.types import LabeledPrice
 from bot import router as bot_router
 # Импортируем логику рулетки и донатов
 from game_logic import handle_free_spin, handle_paid_spin
+# Импортируем модель пользователя для эндпоинта баланса
+from database import SessionLocal, User
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -65,6 +69,41 @@ async def buy_stars(req: BuyStarsRequest):
         prices=[LabeledPrice(label="Stars", amount=amount)],
     )
     return {"status": "success", "invoice_link": invoice_link}
+
+# --- Эндпоинт пользователя: единая точка правды по балансу Stars ---
+def _get_user_record(user_id: int):
+    """Синхронно читает (или создает) пользователя и возвращает его данные.
+    Пользователь, созданный впервые, ВСЕГДА получает баланс строго 0."""
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=user_id).first()
+        if not user:
+            user = User(id=user_id, username=None, balance=0.0)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        return {
+            "id": user.id,
+            "username": user.username,
+            "balance": round(float(user.balance or 0.0), 2),
+        }
+    finally:
+        db.close()
+
+
+@app.get("/api/user")
+@app.get("/user")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def get_user(user_id: Optional[int] = None):
+    """Возвращает объект юзера из БД, включая его актуальный balance (Stars)."""
+    if not user_id:
+        return {"status": "error", "message": "user_id не передан"}
+    try:
+        user_data = await asyncio.to_thread(_get_user_record, int(user_id))
+        return {"status": "success", "user": user_data}
+    except Exception as e:
+        print(f"[USER API ERROR] {e}")
+        return {"status": "error", "message": "Ошибка получения пользователя"}
+
 
 @app.post("/spin/free")
 async def spin_free(req: Request):

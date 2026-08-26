@@ -9,9 +9,10 @@ from database import JackpotPool, SessionLocal, User
 
 
 def process_donation(user_id: int, stars_amount: float):
-    """Обработка доната Telegram Stars:
-    - 80% идет в общую скрытую копилку приза
-    - 20% идет в маржу владельца
+    """Обработка успешной оплаты Telegram Stars:
+    - Купленное количество Stars (stars_amount) зачисляется на user.balance строго 1:1
+    - 80% суммы идет в общую скрытую копилку приза, 20% — в маржу владельца
+    - Возвращает новый актуальный баланс (или None при ошибке)
     """
     db = SessionLocal()
     try:
@@ -20,24 +21,37 @@ def process_donation(user_id: int, stars_amount: float):
 
         pool = db.query(JackpotPool).first()
         if not pool:
-            pool = JackpotPool()
+            # ВАЖНО: задаем значения явно — Column default применяется только при flush,
+            # иначе pool.current_pool будет None и первый же донат упадет с TypeError
+            pool = JackpotPool(current_pool=0.0, target_pool=5000.0, margin_reserve=0.0)
             db.add(pool)
+            db.flush()
+
+        # Защита от NULL в старых записях БД
+        if pool.current_pool is None:
+            pool.current_pool = 0.0
+        if pool.margin_reserve is None:
+            pool.margin_reserve = 0.0
 
         pool.current_pool += pool_addition
         pool.margin_reserve += margin
 
-        # Зачисляем игроку внутренние звезды (допустим, 1 TG Star = 10 игровых звезд)
+        # Зачисляем игроку ровно то количество Stars, которое он купил (1 TG Star = 1 звезда баланса)
         user = db.query(User).filter_by(id=user_id).first()
         if not user:
-            user = User(id=user_id)
+            user = User(id=user_id, balance=0.0)
             db.add(user)
 
-        user.balance += (stars_amount * 10)
+        user.balance += stars_amount
         db.commit()
-        print(f'[DONATION SUCCESS] Пользователь {user_id} задонатил {stars_amount} Stars.')
+
+        new_balance = round(float(user.balance), 2)
+        print(f'[DONATION SUCCESS] Пользователь {user_id} пополнил баланс на {stars_amount} Stars. Новый баланс: {new_balance}')
+        return new_balance
     except Exception as e:
         print(f'[DONATION ERROR] {e}')
         db.rollback()
+        return None
     finally:
         db.close()
 
@@ -91,6 +105,13 @@ def handle_paid_spin(user_id: int):
         user.balance -= spin_cost
 
         # Главная проверка смарт-джекпота: нагрелась ли копилка?
+        # (защита от NULL в старых записях БД)
+        if pool is not None:
+            if pool.current_pool is None:
+                pool.current_pool = 0.0
+            if pool.target_pool is None:
+                pool.target_pool = 5000.0
+
         if pool and pool.current_pool >= pool.target_pool:
             # ВЫПАДЕНИЕ ПОДАРКА!
             # Сбрасываем пул (но маржа проекта остается нетронутой)

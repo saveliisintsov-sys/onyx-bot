@@ -1,4 +1,5 @@
-let currentStars = parseInt(localStorage.getItem('onyx_stars')) || 1250;
+// Хардкод удален: стартуем строго с 0, реальный баланс подтягивается с сервера (/api/user)
+let currentStars = parseInt(localStorage.getItem('onyx_stars')) || 0;
 let isSpinning = false;
 let fastSpinEnabled = localStorage.getItem('onyx_fast_spin') === 'true';
 let animationFrameId;
@@ -74,6 +75,52 @@ document.addEventListener('DOMContentLoaded', () => {
     updateSpinUI();
     updateTimer();
 });
+
+// ==========================================
+// СИНХРОНИЗАЦИЯ БАЛАНСА С СЕРВЕРОМ (/api/user)
+// ==========================================
+function getUserId() {
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        // Тестовый ID, если зашли через браузер вне Telegram
+        return (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || 123456789;
+    } catch (e) {
+        return 123456789;
+    }
+}
+
+// Загружает актуальный баланс из БД через GET /api/user и обновляет UI.
+// attempts — число попыток: используется с задержкой после оплаты инвойса,
+// т.к. хэндлер successful_payment на бэкенде может обработаться чуть позже.
+async function loadUserBalance(attempts) {
+    const maxAttempts = attempts || 1;
+    const userId = getUserId();
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            const response = await fetch('/api/user?user_id=' + userId);
+            const data = await response.json();
+
+            if (data && data.status === 'success' && data.user && typeof data.user.balance !== 'undefined') {
+                currentStars = Number(data.user.balance) || 0;
+                localStorage.setItem('onyx_stars', String(currentStars));
+                if (typeof updateStarsDisplay === 'function') {
+                    updateStarsDisplay();
+                }
+                console.log('Баланс синхронизирован с сервера:', currentStars);
+                return currentStars;
+            }
+        } catch (e) {
+            console.warn('Не удалось получить баланс с сервера:', e);
+        }
+        // Ждем перед следующей попыткой (кроме последней)
+        if (attempt < maxAttempts - 1) {
+            await new Promise(resolve => setTimeout(resolve, 1200));
+        }
+    }
+    return null;
+}
+window.loadUserBalance = loadUserBalance;
 
 const IMAGE_MAP = {
     'candycane_nft.png': 'candycane_nft.png',
@@ -1131,6 +1178,7 @@ async function initiatePayment(amount) {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openInvoice) {
             window.Telegram.WebApp.openInvoice(data.invoice_link, (status) => {
                 if (status === 'paid') {
+                    // Оптимистично показываем начисление...
                     currentStars += amount;
                     if (typeof updateStarsDisplay === 'function') {
                         updateStarsDisplay();
@@ -1141,6 +1189,9 @@ async function initiatePayment(amount) {
                         }
                     }
                     openModalWindow("УСПЕШНО", `Оплата прошла успешно! +${amount} Stars начислены.`, "ОТЛИЧНО", "close");
+                    // ...и сразу сверяем баланс с БД: successful_payment на бэкенде
+                    // уже начислил stars_amount на user.balance — подтягиваем правду от сервера
+                    loadUserBalance(4);
                 } else {
                     openModalWindow("ОШИБКА", "Оплата отменена или не удалась.", "ЗАКРЫТЬ", "close");
                 }
@@ -1301,6 +1352,7 @@ window.openScreen = openScreen;
 initReactor();
 updateProfileData();
 updateStarsDisplay();
+loadUserBalance(); // Запрашиваем /api/user и выставляем реальный баланс из БД
 renderInventory();// ==========================================
 // ЛОГИКА ЗАДАНИЯ "ПРИГЛАСИ ДРУГА" (tasks.js)
 // ==========================================
