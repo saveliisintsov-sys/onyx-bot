@@ -13,7 +13,7 @@ from aiogram.types import LabeledPrice
 # Импортируем роутер из нашего bot.py
 from bot import router as bot_router
 # Импортируем логику рулетки и донатов
-from game_logic import handle_free_spin, handle_paid_spin
+from game_logic import handle_free_spin, handle_paid_spin, get_user_inventory
 # Импортируем модель пользователя для эндпоинта баланса
 from database import SessionLocal, User
 
@@ -119,15 +119,29 @@ async def spin_free(req: Request):
 
 @app.post("/spin/paid")
 async def spin_paid(req: Request):
-    """Эндпоинт для платной рулетки (150 звёзд + шанс на NFT-подарок через копилку)"""
+    """Эндпоинт для платной рулетки (150 звёзд + шанс на NFT-подарок через «Невидимый банк»)."""
     data = await req.json()
     user_id = data.get("user_id")
     if not user_id:
         return {"status": "error", "message": "user_id не передан"}
     
-    # Вызываем платную рулетку с проверкой джекпота
+    # Вызываем платную рулетку с проверкой «Невидимого банка»
     result = handle_paid_spin(int(user_id))
     return result
+
+
+@app.get("/api/inventory")
+@app.get("/inventory")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def get_inventory(user_id: Optional[int] = None):
+    """Возвращает инвентарь NFT-подарков пользователя (копия на сервере)."""
+    if not user_id:
+        return {"status": "error", "message": "user_id не передан"}
+    try:
+        items = await asyncio.to_thread(get_user_inventory, int(user_id))
+        return {"status": "success", "inventory": items}
+    except Exception as e:
+        print(f"[INVENTORY API ERROR] {e}")
+        return {"status": "error", "message": "Ошибка получения инвентаря"}
 
 # 5. Запуск бота при старте FastAPI
 @app.on_event("startup")

@@ -2,10 +2,12 @@
 """DATABASE HELPER (database.py)
 
 Полноценная база данных SQLite для Onyx:
-пользователи, балансы, рефералы и скрытый банк копилки.
+пользователи, балансы, рефералы, скрытый банк копилки и инвентарь NFT.
 """
 
-from sqlalchemy import BigInteger, Column, Float, Integer, String, create_engine
+import datetime
+
+from sqlalchemy import BigInteger, Column, Float, Integer, String, create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 Base = declarative_base()
@@ -21,13 +23,40 @@ class User(Base):
 
 
 class JackpotPool(Base):
+    """Скрытый банк игры.
+
+    - current_pool      — историческая копилка приза (80% от донатов)
+    - total_stars_bank  — «Невидимый банк»: общая сумма накопленных Stars,
+      из которой фондируются выпадения NFT на платной рулетке.
+    - margin_reserve    — маржа владельца (20% от донатов)
+    """
     __tablename__ = 'jackpot_pool'
 
     id = Column(Integer, primary_key=True)
     current_pool = Column(Float, default=0.0)  # Скрытый банк для приза
-    target_pool = Column(Float, default=5000.0)  # Порог выдачи приза
+    target_pool = Column(Float, default=5000.0)  # Порог выдачи приза (исторический)
     margin_reserve = Column(Float, default=0.0)  # Маржа (20%)
     pending_winner_id = Column(BigInteger, nullable=True)  # Очередь на получение приза
+    total_stars_bank = Column(Float, default=0.0)  # НЕВИДИМЫЙ БАНК: сумма Stars для NFT-выплат
+
+
+class UserInventoryItem(Base):
+    """Инвентарь игрока: выпавшие NFT-подарки.
+
+    Записывается на сервере в момент выпадения на платной рулетке,
+    чтобы инвентарь сохранялся на всех устройствах пользователя.
+    """
+    __tablename__ = 'user_inventory'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, index=True, nullable=False)  # Telegram ID
+    item_id = Column(String, nullable=False)  # Уникальный id предмета (напр. 'candycane')
+    label = Column(String, nullable=False)  # Название NFT (напр. 'Candy Cane')
+    icon_path = Column(String, nullable=True)  # Имя файла картинки (напр. 'candycane_nft.png')
+    emoji = Column(String, nullable=True)  # Эмодзи для fallback
+    stars_value = Column(Float, nullable=False, default=0.0)  # Стоимость NFT в Stars
+    acquired_at = Column(String, nullable=False,
+                         default=lambda: datetime.datetime.utcnow().isoformat())  # Дата получения
 
 
 # --- ГЛАВНОЕ ИСПРАВЛЕНИЕ ---
@@ -41,8 +70,34 @@ SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
 
 def init_db():
-    """Инициализация таблиц базы данных."""
+    """Инициализация таблиц базы данных + лёгкая миграция без потери данных."""
+    # ВАЖНО: create_all создает ТОЛЬКО отсутствующие таблицы.
+    # Для уже существующих таблиц (jackpot_pool) новый столбец добавляем вручную.
     Base.metadata.create_all(engine)
+    _migrate_existing_tables()
+
+
+def _migrate_existing_tables():
+    """Добавляет новые колонки в существующие SQLite-таблицы (идемпотентно)."""
+    try:
+        inspector = inspect(engine)
+
+        # 1. Невидимый банк в таблице jackpot_pool
+        if 'jackpot_pool' in inspector.get_table_names():
+            columns = [col['name'] for col in inspector.get_columns('jackpot_pool')]
+            if 'total_stars_bank' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN total_stars_bank FLOAT DEFAULT 0.0"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка jackpot_pool.total_stars_bank')
+
+        # 2. Таблица инвентаря NFT создается через create_all выше,
+        #    но на случай старых версий SQLAlchemy продублируем проверку.
+        if 'user_inventory' not in inspector.get_table_names():
+            Base.metadata.create_all(engine, tables=[UserInventoryItem.__table__])
+            print('[DB MIGRATION] Создана таблица user_inventory')
+    except Exception as e:
+        print(f'[DB MIGRATION ERROR] {e}')
 
 
 # --- Функции работы с рефералами ---

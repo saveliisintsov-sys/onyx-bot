@@ -619,13 +619,25 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
     let targetSectorIndex = 0; 
     
     if (serverData.reward_type === 'nft_gift') {
-        // Сервер сказал, что выпал NFT. Ищем все сектора с type === 'nft'
+        // Сервер сказал, что выпал NFT. Если он прислал конкретный подарок —
+        // крутим ровно на его сектор, иначе выбираем случайный NFT-сектор.
         const nftIndexes = currentSectors
-            .map((s, idx) => ({ type: s.type, index: idx }))
+            .map((s, idx) => ({ type: s.type, iconPath: s.iconPath, index: idx }))
             .filter(s => s.type === 'nft');
-            
-        if (nftIndexes.length > 0) {
-            // Выбираем случайную картинку NFT на колесе
+
+        let matchedNftIndex = -1;
+        if (serverData.nft && serverData.nft.icon_path) {
+            const exact = nftIndexes.filter(s => s.iconPath === serverData.nft.icon_path);
+            if (exact.length > 0) {
+                matchedNftIndex = exact[Math.floor(Math.random() * exact.length)].index;
+            }
+        }
+
+        if (matchedNftIndex !== -1) {
+            // Крутим на сектор выпавшего NFT (карточка покажет его в модалке)
+            targetSectorIndex = matchedNftIndex;
+        } else if (nftIndexes.length > 0) {
+            // Fallback: случайная картинка NFT на колесе
             const randomNft = nftIndexes[Math.floor(Math.random() * nftIndexes.length)];
             targetSectorIndex = randomNft.index;
         }
@@ -760,14 +772,21 @@ function processWin(sector) {
     const winMessage = window.lastSpinResult?.message || ("Вам начислено " + sector.label + "!");
     
     if (sector.type === 'stars') {
-        // Берём точный баланс с сервера, если он доступен
+        // Берём точный баланс с сервера (звёзды уже прибавлены на бэкенде)
         if (typeof window.lastSpinResult?.new_balance === 'number') {
             currentStars = window.lastSpinResult.new_balance;
         } else {
             currentStars += sector.value;
         }
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
-        openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
+
+        // Задача 1: плашка с точным количеством выпавших звёзд из ответа API.
+        // Например: "Вы выиграли +15 ⭐!"
+        const amount = window.lastSpinResult?.amount;
+        const exactStarsMsg = (typeof amount === 'number')
+            ? `Вы выиграли +${Number.isInteger(amount) ? amount : amount.toFixed(2)} ⭐!`
+            : winMessage;
+        openModalWindow("Вы выиграли!", exactStarsMsg, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'ticket') {
         if (typeof window.lastSpinResult?.new_balance === 'number') {
             currentStars = window.lastSpinResult.new_balance;
@@ -781,8 +800,25 @@ function processWin(sector) {
         if (typeof window.lastSpinResult?.new_balance === 'number') {
             currentStars = window.lastSpinResult.new_balance;
         }
-        if (typeof addToInventory === 'function') addToInventory(sector);
-        openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
+        if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+
+        // Инвентарь: используем данные NFT от сервера (точное имя, цена, картинка)
+        const nftData = window.lastSpinResult?.nft;
+        if (nftData) {
+            addToInventory({
+                type: 'nft',
+                label: nftData.label,
+                iconPath: nftData.icon_path,
+                emoji: nftData.emoji || '🎁',
+                value: nftData.stars_value || 1
+            });
+        } else if (typeof addToInventory === 'function') {
+            addToInventory(sector);
+        }
+
+        // Карточка выпавшего NFT в модалке (изображение берётся из сектора колеса,
+        // поэтому они совпадают благодаря наводке в startReactor)
+        openModalWindow("ВЫ ВЫИГРАЛИ NFT!", winMessage, "Забрать приз", "claim_prize", sector);
     }
 }
 
@@ -936,16 +972,23 @@ function updateStarsDisplay() {
 }
 
 function getExchangeValue(item) {
+    // ФИКСИРОВАННАЯ стоимость: любой NFT-подарок равен ровно 500 ⭐.
+    // Синхронизировано с каталогом NFT_GIFTS на бэкенде (game_logic.py).
     const values = {
-        'Candy Cane': 50,
-        'Valentine Box': 100,
-        'Snoop Dogg': 150,
-        'Tama Gadget': 120,
-        'Golden Onyx': 300,
-        'Cyber Car': 250,
-        'Legendary Box': 200
+        'Candy Cane': 500,
+        'Valentine Box': 500,
+        'Snoop Dogg': 500,
+        'Snoop Cigar': 500,
+        'Tama Gadget': 500,
+        'Snake Box': 500,
+        'Evil Eye': 500,
+        'Diamond Ring': 500,
+        'Golden Onyx': 500,
+        'Cyber Car': 500,
+        'Legendary Box': 500
     };
-    return values[item.label] || 50;
+    // Fallback для любых других NFT — тоже 500
+    return values[item.label] || 500;
 }
 
 function addToInventory(item) {
@@ -1018,6 +1061,59 @@ function renderInventory() {
                 </div>
             `;
         }).join('');
+    }
+}
+
+// Синхронизация серверного инвентаря NFT с localStorage (объединение без дублей).
+// Сервер — источник правды: предметы, выпавшие в WebApp на любом устройстве,
+// подтягиваются и здесь.
+async function loadInventoryFromServer() {
+    const userId = getUserId();
+    try {
+        const response = await fetch('/api/inventory?user_id=' + userId);
+        const data = await response.json();
+        if (!data || data.status !== 'success' || !Array.isArray(data.inventory)) return;
+
+        let inventory = [];
+        try {
+            const stored = localStorage.getItem('inventory');
+            if (stored) inventory = JSON.parse(stored);
+        } catch (e) {
+            inventory = [];
+        }
+        if (!Array.isArray(inventory)) inventory = [];
+
+        const seen = new Set(inventory.map(it => (it.item_id || it.label) + '|' + it.label));
+
+        data.inventory.forEach(serverItem => {
+            const isNft = serverItem.icon_path && String(serverItem.icon_path).indexOf('_nft') !== -1;
+            const key = (serverItem.item_id || serverItem.label) + '|' + serverItem.label;
+            let exists = seen.has(key);
+            // Старые локальные предметы без item_id — сверяем по label
+            if (!exists) {
+                exists = inventory.some(it => it.label === serverItem.label);
+            }
+            if (!exists) {
+                inventory.push({
+                    id: 'item_' + (serverItem.item_id || 'nft') + '_' +
+                        Date.now() + '_' + Math.floor(Math.random() * 1000),
+                    type: isNft ? 'nft' : (serverItem.type || 'nft'),
+                    label: serverItem.label,
+                    iconPath: serverItem.icon_path,
+                    emoji: serverItem.emoji || '🎁',
+                    value: (typeof serverItem.stars_value === 'number' && serverItem.stars_value > 0)
+                        ? serverItem.stars_value
+                        : 1
+                });
+                seen.add(key);
+            }
+        });
+
+        localStorage.setItem('inventory', JSON.stringify(inventory));
+        if (typeof renderInventory === 'function') renderInventory();
+        console.log('Инвентарь синхронизирован с сервера:', data.inventory.length);
+    } catch (e) {
+        console.warn('Не удалось загрузить инвентарь с сервера:', e);
     }
 }
 
@@ -1353,7 +1449,9 @@ initReactor();
 updateProfileData();
 updateStarsDisplay();
 loadUserBalance(); // Запрашиваем /api/user и выставляем реальный баланс из БД
-renderInventory();// ==========================================
+renderInventory();
+loadInventoryFromServer(); // Запрашиваем /api/inventory и мержим серверный инвентарь NFT
+// ==========================================
 // ЛОГИКА ЗАДАНИЯ "ПРИГЛАСИ ДРУГА" (tasks.js)
 // ==========================================
 
