@@ -37,9 +37,9 @@ async def cmd_start(message: types.Message):
         message.from_user.username
     )
 
-    # Укажи здесь ссылку на свой деплой (например, проект на Vercel)
-    # Если локально — используй ссылку от ngrok
-    web_app_url = 'https://твой-домен.vercel.app/'
+    # Ссылка на WebApp: строго HTTPS-домен onyxgame.site за Nginx,
+    # чтобы Mini App открывалась по https:// и не ловила Mixed Content.
+    web_app_url = 'https://onyxgame.site/'
 
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[

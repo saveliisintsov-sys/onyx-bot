@@ -1,36 +1,119 @@
 # -*- coding: utf-8 -*-
 import asyncio
+import hashlib
 import logging
 import os
-from typing import Optional
+import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 from aiogram import Bot, Dispatcher
 from aiogram.types import LabeledPrice
 
 # Импортируем роутер из нашего bot.py
 from bot import router as bot_router
 # Импортируем логику рулетки и донатов
-from game_logic import handle_free_spin, handle_paid_spin, get_user_inventory
-# Импортируем модель пользователя для эндпоинта баланса
+from game_logic import (
+    SpinLimitError,
+    handle_free_spin,
+    handle_paid_spin,
+    get_user_inventory,
+)
+# Импортируем модель пользователя и функцию чтения записи юзера
 from database import SessionLocal, User
+# Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
+from security import get_current_user
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
 
-# 2. Настройка CORS
+# 2. Настройка CORS: домен Mini App и его поддомены.
+# Основной трафик — same-origin через Nginx (https://onyxgame.site/api/...),
+# CORS нужен для прямых вызовов API с других страниц проекта.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "https://onyxgame.site",
+        "https://www.onyxgame.site",
+    ],
+    allow_origin_regex=r"https://([a-z0-9-]+\.)?onyxgame\.site",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+# --- Rate Limiting (защита от спама на прокрутах) ---
+# Ограничиваем /api/spin/* и /spin/* не более RATE_LIMIT запросов в секунду
+# с одного клиента. Ключ = IP (из X-Forwarded-For, который ставит Nginx) + hash initData,
+# что закрывает и злоупотребление с одного user_id.
+RATE_LIMIT = 5                # максимальное число запросов
+RATE_LIMIT_WINDOW = 1.0       # за окно в секунду
+SPIN_LIMIT_PATHS = ("/api/spin/", "/spin/")
+
+class SpinRateLimiter:
+    """Простой in-memory rate limiter (фиксированное окно в секунду)."""
+
+    def __init__(self, limit: int, window: float):
+        self.limit = limit
+        self.window = window
+        self._buckets = {}            # key -> list[timestamps]
+        self._lock = asyncio.Lock()
+
+    async def check(self, key: str):
+        """Возвращает (allowed: bool, retry_after_sec: float)."""
+        now = time.monotonic()
+        async with self._lock:
+            timestamps = self._buckets.setdefault(key, [])
+            # Оставляем только запросы, попавшие в текущее окно
+            timestamps[:] = [t for t in timestamps if now - t < self.window]
+            if len(timestamps) >= self.limit:
+                retry_after = self.window - (now - timestamps[0])
+                return False, max(retry_after, 0.0)
+            timestamps.append(now)
+            return True, None
+
+
+rate_limiter = SpinRateLimiter(RATE_LIMIT, RATE_LIMIT_WINDOW)
+
+
+class SpinRateLimitMiddleware(BaseHTTPMiddleware):
+    """Ограничивает частоту запросов к эндпоинтам прокрута."""
+
+    async def dispatch(self, request, call_next):
+        path = request.url.path
+        if path.startswith(SPIN_LIMIT_PATHS[0]) or path.startswith(SPIN_LIMIT_PATHS[1]):
+            # Ключ клиента: IP (Nginx кладёт реальный IP в X-Forwarded-For) + hash initData
+            forwarded = request.headers.get("x-forwarded-for")
+            ip = (forwarded.split(",")[0].strip() if forwarded else None) \
+                or (request.client.host if request.client else "unknown")
+            init_data = request.headers.get("x-telegram-init-data", "")
+            user_key = hashlib.sha256(init_data.encode("utf-8")).hexdigest()[:16]
+            key = f"spin:{ip}:{user_key}"
+
+            allowed, retry_after = await rate_limiter.check(key)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(int(retry_after) + 1)},
+                    content={
+                        "status": "error",
+                        "message": f"Слишком много запросов. Попробуйте позже.",
+                    },
+                )
+        return await call_next(request)
+
+
+app.add_middleware(SpinRateLimitMiddleware)
+
 # 3. Инициализация Telegram Бота
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8641214239:AAGlZ3fJYh0TgT2F_Axc1tcekh5cYnekZps")
+# БЕЗОПАСНОСТЬ: токен читается ТОЛЬКО из окружения (os.getenv), без захардкоженных fallback.
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN не задан в окружении сервера")
+
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
@@ -38,37 +121,8 @@ dp = Dispatcher()
 dp.include_router(bot_router)
 
 # 4. --- Эндпоинты API ---
-class InvoiceRequest(BaseModel):
-    user_id: int
-    stars_amount: int
-
 class BuyStarsRequest(BaseModel):
-    user_id: int
     amount: int
-
-@app.post("/create-stars-invoice")
-async def create_stars_invoice(req: InvoiceRequest):
-    # Логика создания инвойса Stars
-    return {"status": "ok", "message": "Счет создан", "user": req.user_id}
-
-@app.post("/buy-stars")
-async def buy_stars(req: BuyStarsRequest):
-    """Создание счёта Telegram Stars через create_invoice_link.
-    Параметры для Stars СТРОГО: currency="XTR", provider_token="".
-    """
-    amount = req.amount
-    if amount <= 0:
-        return {"status": "error", "message": "Некорректная сумма Stars"}
-
-    invoice_link = await bot.create_invoice_link(
-        title="Stars Top-up",
-        description=f"Покупка {amount} Stars для игры ONYX",
-        payload=f"buy_stars_{req.user_id}_{amount}",
-        currency="XTR",
-        provider_token="",
-        prices=[LabeledPrice(label="Stars", amount=amount)],
-    )
-    return {"status": "success", "invoice_link": invoice_link}
 
 # --- Эндпоинт пользователя: единая точка правды по балансу Stars ---
 def _get_user_record(user_id: int):
@@ -93,55 +147,74 @@ def _get_user_record(user_id: int):
 
 @app.get("/api/user")
 @app.get("/user")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def get_user(user_id: Optional[int] = None):
-    """Возвращает объект юзера из БД, включая его актуальный balance (Stars)."""
-    if not user_id:
-        return {"status": "error", "message": "user_id не передан"}
+async def get_user(current_user_id: int = Depends(get_current_user)):
+    """Возвращает объект юзера из БД, включая его актуальный balance (Stars).
+    user_id берётся строго из валидированного initData (X-Telegram-Init-Data)."""
     try:
-        user_data = await asyncio.to_thread(_get_user_record, int(user_id))
+        user_data = await asyncio.to_thread(_get_user_record, current_user_id)
         return {"status": "success", "user": user_data}
     except Exception as e:
         print(f"[USER API ERROR] {e}")
         return {"status": "error", "message": "Ошибка получения пользователя"}
 
 
+@app.post("/api/spin/free")
 @app.post("/spin/free")
-async def spin_free(req: Request):
-    """Эндпоинт для бесплатной ежедневной рулетки (только звёзды)"""
-    data = await req.json()
-    user_id = data.get("user_id")
-    if not user_id:
-        return {"status": "error", "message": "user_id не передан"}
-    
-    # Вызываем логику из game_logic.py
-    result = handle_free_spin(int(user_id))
-    return result
+async def spin_free(current_user_id: int = Depends(get_current_user)):
+    """Эндпоинт для бесплатной ежедневной рулетки (только звёзды).
+    Доступен раз в 24 часа — лимит проверяется на сервере."""
+    try:
+        return await asyncio.to_thread(handle_free_spin, current_user_id)
+    except SpinLimitError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[SPIN FREE ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при прокруте")
 
+
+@app.post("/api/spin/paid")
 @app.post("/spin/paid")
-async def spin_paid(req: Request):
+async def spin_paid(current_user_id: int = Depends(get_current_user)):
     """Эндпоинт для платной рулетки (150 звёзд + шанс на NFT-подарок через «Невидимый банк»)."""
-    data = await req.json()
-    user_id = data.get("user_id")
-    if not user_id:
-        return {"status": "error", "message": "user_id не передан"}
-    
-    # Вызываем платную рулетку с проверкой «Невидимого банка»
-    result = handle_paid_spin(int(user_id))
-    return result
+    try:
+        return await asyncio.to_thread(handle_paid_spin, current_user_id)
+    except Exception as e:
+        print(f"[SPIN PAID ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при прокруте")
 
 
 @app.get("/api/inventory")
 @app.get("/inventory")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def get_inventory(user_id: Optional[int] = None):
+async def get_inventory(current_user_id: int = Depends(get_current_user)):
     """Возвращает инвентарь NFT-подарков пользователя (копия на сервере)."""
-    if not user_id:
-        return {"status": "error", "message": "user_id не передан"}
     try:
-        items = await asyncio.to_thread(get_user_inventory, int(user_id))
+        items = await asyncio.to_thread(get_user_inventory, current_user_id)
         return {"status": "success", "inventory": items}
     except Exception as e:
         print(f"[INVENTORY API ERROR] {e}")
         return {"status": "error", "message": "Ошибка получения инвентаря"}
+
+
+@app.post("/api/buy-stars")
+@app.post("/buy-stars")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def buy_stars(req: BuyStarsRequest, current_user_id: int = Depends(get_current_user)):
+    """Создание счёта Telegram Stars через create_invoice_link.
+    Параметры для Stars СТРОГО: currency='XTR', provider_token=''.
+    amount приходит в теле, а user_id — строго из валидированного initData."""
+    amount = req.amount
+    if amount <= 0 or amount > 100000:
+        return {"status": "error", "message": "Некорректная сумма Stars"}
+
+    invoice_link = await bot.create_invoice_link(
+        title="Stars Top-up",
+        description=f"Покупка {amount} Stars для игры ONYX",
+        payload=f"buy_stars_{current_user_id}_{amount}",
+        currency="XTR",
+        provider_token="",
+        prices=[LabeledPrice(label="Stars", amount=amount)],
+    )
+    return {"status": "success", "invoice_link": invoice_link}
+
 
 # 5. Запуск бота при старте FastAPI
 @app.on_event("startup")

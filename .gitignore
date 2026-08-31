@@ -3,3 +3,6 @@ __pycache__/
 node_modules/
 webapp/dist/
 .env
+*.db
+*.sqlite3
+data/

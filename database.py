@@ -6,8 +6,9 @@
 """
 
 import datetime
+import os
 
-from sqlalchemy import BigInteger, Column, Float, Integer, String, create_engine, inspect, text
+from sqlalchemy import BigInteger, Column, DateTime, Float, Integer, String, create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 Base = declarative_base()
@@ -20,24 +21,32 @@ class User(Base):
     username = Column(String, nullable=True)
     balance = Column(Float, nullable=False, default=0.0)  # Баланс Stars (новый пользователь получает строго 0)
     invite_count = Column(Integer, default=0)  # Счетчик рефералов
+    last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
 
 
 class JackpotPool(Base):
     """Скрытый банк игры.
 
-    - current_pool      — историческая копилка приза (80% от донатов)
-    - total_stars_bank  — «Невидимый банк»: общая сумма накопленных Stars,
-      из которой фондируются выпадения NFT на платной рулетке.
-    - margin_reserve    — маржа владельца (20% от донатов)
+    - current_amount   — НЕВИДИМАЯ КОПИЛКА: накапливается 20% от каждого
+      платного прокрута. Когда current_amount >= target_amount * 1.20 —
+      копилка считается полной и игроку выпадает Главный Подарок (NFT).
+    - target_amount    — цель копилки. После выдачи супер-приза сбрасывается
+      на новое случайное значение, а current_amount обнуляется.
+    - total_stars_bank — «Невидимый банк»: фонд Stars для оплаты NFT-выплат
+      (растёт с донатов и прокрутов, из него списывается стоимость NFT).
+    - current_pool / target_pool / margin_reserve — исторические поля
+      (оставлены для обратной совместимости со старыми БД).
     """
     __tablename__ = 'jackpot_pool'
 
     id = Column(Integer, primary_key=True)
-    current_pool = Column(Float, default=0.0)  # Скрытый банк для приза
-    target_pool = Column(Float, default=5000.0)  # Порог выдачи приза (исторический)
+    current_pool = Column(Float, default=0.0)  # Исторический скрытый банк для приза
+    target_pool = Column(Float, default=5000.0)  # Исторический порог приза
     margin_reserve = Column(Float, default=0.0)  # Маржа (20%)
     pending_winner_id = Column(BigInteger, nullable=True)  # Очередь на получение приза
     total_stars_bank = Column(Float, default=0.0)  # НЕВИДИМЫЙ БАНК: сумма Stars для NFT-выплат
+    current_amount = Column(Float, default=0.0)  # КОПИЛКА: накопленная сумма (20% от прокрутов)
+    target_amount = Column(Float, default=5000.0)  # Цель копилки (полна при * 1.20)
 
 
 class UserInventoryItem(Base):
@@ -61,11 +70,36 @@ class UserInventoryItem(Base):
 
 # --- ГЛАВНОЕ ИСПРАВЛЕНИЕ ---
 # check_same_thread=False разрешает FastAPI и aiogram безопасно дергать SQLite из разных фоновых потоков
+# Путь к БД берётся из окружения (в docker-compose это /app/data/onyx_game.db),
+# по умолчанию данные живут в каталоге data/ внутри проекта.
+DATABASE_PATH = os.getenv("DATABASE_PATH", "data/onyx_game.db")
+
+# Обеспечиваем существование каталога для файла БД (Docker не должен создавать папку вместо файла).
+_db_dir = os.path.dirname(DATABASE_PATH)
+if _db_dir:
+    os.makedirs(_db_dir, exist_ok=True)
+
 engine = create_engine(
-    'sqlite:///onyx_game.db', 
+    f"sqlite:///{DATABASE_PATH}",
     echo=False,
-    connect_args={"check_same_thread": False}
+    connect_args={"check_same_thread": False},
+    pool_pre_ping=True,
 )
+
+
+# Включаем критичные PRAGMA для продакшен-работы SQLite:
+#  - journal_mode=WAL — конкурентные чтения/записи без частых блокировок;
+#  - busy_timeout=5000 — ждать до 5 сек вместо мгновенного "database is locked";
+#  - foreign_keys=ON — поддержка внешних ключей (если появятся).
+@event.listens_for(engine, "connect")
+def _set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
 
@@ -82,14 +116,38 @@ def _migrate_existing_tables():
     try:
         inspector = inspect(engine)
 
+        # 0. Серверный лимит бесплатного прокрута: колонка last_free_spin_at в users
+        if 'users' in inspector.get_table_names():
+            columns = [col['name'] for col in inspector.get_columns('users')]
+            if 'last_free_spin_at' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN last_free_spin_at DATETIME"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.last_free_spin_at')
+
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():
             columns = [col['name'] for col in inspector.get_columns('jackpot_pool')]
+
+            # 1a. total_stars_bank — «Невидимый банк»
             if 'total_stars_bank' not in columns:
                 with engine.connect() as conn:
                     conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN total_stars_bank FLOAT DEFAULT 0.0"))
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка jackpot_pool.total_stars_bank')
+
+            # 1b. Невидимая копилка: current_amount и target_amount
+            if 'current_amount' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN current_amount FLOAT DEFAULT 0.0"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка jackpot_pool.current_amount')
+
+            if 'target_amount' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN target_amount FLOAT DEFAULT 5000.0"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка jackpot_pool.target_amount')
 
         # 2. Таблица инвентаря NFT создается через create_all выше,
         #    но на случай старых версий SQLAlchemy продублируем проверку.

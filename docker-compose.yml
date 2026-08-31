@@ -5,22 +5,28 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: always
+    env_file:
+      - .env
+    environment:
+      - BOT_TOKEN=${BOT_TOKEN:-}
+      - DATABASE_PATH=/app/data/onyx_game.db
     expose:
       - "8000"
-    environment:
-      - BOT_TOKEN=${bot_token:-}
     volumes:
-      - ./onyx_game.db:/app/onyx_game.db
+      - ./data:/app/data
 
   frontend:
     build:
       context: ./webapp
       dockerfile: Dockerfile
+    restart: always
     expose:
       - "80"
 
   nginx:
     image: nginx:alpine
+    restart: always
     ports:
       - "80:80"
       - "443:443"

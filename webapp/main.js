@@ -972,23 +972,20 @@ function updateStarsDisplay() {
 }
 
 function getExchangeValue(item) {
-    // ФИКСИРОВАННАЯ стоимость: любой NFT-подарок равен ровно 500 ⭐.
-    // Синхронизировано с каталогом NFT_GIFTS на бэкенде (game_logic.py).
     const values = {
-        'Candy Cane': 500,
-        'Valentine Box': 500,
-        'Snoop Dogg': 500,
-        'Snoop Cigar': 500,
-        'Tama Gadget': 500,
-        'Snake Box': 500,
-        'Evil Eye': 500,
-        'Diamond Ring': 500,
-        'Golden Onyx': 500,
-        'Cyber Car': 500,
-        'Legendary Box': 500
+        'Candy Cane': 50,
+        'Valentine Box': 100,
+        'Snoop Dogg': 150,
+        'Snoop Cigar': 150,
+        'Tama Gadget': 120,
+        'Snake Box': 80,
+        'Evil Eye': 90,
+        'Diamond Ring': 130,
+        'Golden Onyx': 300,
+        'Cyber Car': 250,
+        'Legendary Box': 200
     };
-    // Fallback для любых других NFT — тоже 500
-    return values[item.label] || 500;
+    return values[item.label] || 50;
 }
 
 function addToInventory(item) {
