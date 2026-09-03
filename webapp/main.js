@@ -88,6 +88,26 @@ function getUserId() {
         return 123456789;
     }
 }
+// Сырые (подписанные) initData от Telegram WebApp — его отправляем в заголовке
+// X-Telegram-Init-Data, чтобы бэкенд мог проверить HMAC-подпись и достать user_id.
+// В браузере вне Telegram (демо-режим) вернёт пустую строку.
+function getInitData() {
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        return (tg && typeof tg.initData === 'string' && tg.initData.length) ? tg.initData : '';
+    } catch (e) {
+        return '';
+    }
+}
+
+// Базовые заголовки для всех запросов к /api/*.
+// Бэкенд (security.get_current_user) требует заголовок X-Telegram-Init-Data;
+// без него все /api/* отвечают 422, из-за чего UI показывал "Сервер недоступен".
+function apiHeaders(extra) {
+    const headers = { 'X-Telegram-Init-Data': getInitData() };
+    if (extra) Object.assign(headers, extra);
+    return headers;
+}
 
 // Загружает актуальный баланс из БД через GET /api/user и обновляет UI.
 // attempts — число попыток: используется с задержкой после оплаты инвойса,
@@ -98,7 +118,7 @@ async function loadUserBalance(attempts) {
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-            const response = await fetch('/api/user?user_id=' + userId);
+            const response = await fetch('/api/user?user_id=' + userId, { headers: apiHeaders() });
             const data = await response.json();
 
             if (data && data.status === 'success' && data.user && typeof data.user.balance !== 'undefined') {
@@ -569,7 +589,7 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
     try {
         const response = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ user_id: userId })
         });
         serverData = await response.json();
@@ -1067,7 +1087,7 @@ function renderInventory() {
 async function loadInventoryFromServer() {
     const userId = getUserId();
     try {
-        const response = await fetch('/api/inventory?user_id=' + userId);
+        const response = await fetch('/api/inventory?user_id=' + userId, { headers: apiHeaders() });
         const data = await response.json();
         if (!data || data.status !== 'success' || !Array.isArray(data.inventory)) return;
 
@@ -1208,7 +1228,7 @@ async function purchaseWithStars(itemId) {
         // 1. Запрашиваем invoice_link у бэкенда
         const response = await fetch('/api/buy-stars', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ user_id: userId, amount: product.price })
         });
         const data = await response.json();
@@ -1257,7 +1277,7 @@ async function initiatePayment(amount) {
         // 1. Запрашиваем invoice_link у бэкенда
         const response = await fetch('/api/buy-stars', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ user_id: userId, amount: amount })
         });
         const data = await response.json();

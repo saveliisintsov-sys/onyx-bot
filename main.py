@@ -124,6 +124,13 @@ dp.include_router(bot_router)
 class BuyStarsRequest(BaseModel):
     amount: int
 
+# --- Эндпоинт health: быстрая проверка, что бэкенд отвечает за Nginx (/api/health) ---
+@app.get("/api/health")
+@app.get("/health")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def health():
+    return {"status": "ok"}
+
+
 # --- Эндпоинт пользователя: единая точка правды по балансу Stars ---
 def _get_user_record(user_id: int):
     """Синхронно читает (или создает) пользователя и возвращает его данные.
@@ -205,14 +212,24 @@ async def buy_stars(req: BuyStarsRequest, current_user_id: int = Depends(get_cur
     if amount <= 0 or amount > 100000:
         return {"status": "error", "message": "Некорректная сумма Stars"}
 
-    invoice_link = await bot.create_invoice_link(
-        title="Stars Top-up",
-        description=f"Покупка {amount} Stars для игры ONYX",
-        payload=f"buy_stars_{current_user_id}_{amount}",
-        currency="XTR",
-        provider_token="",
-        prices=[LabeledPrice(label="Stars", amount=amount)],
-    )
+    try:
+        invoice_link = await bot.create_invoice_link(
+            title="Stars Top-up",
+            description=f"Покупка {amount} Stars для игры ONYX",
+            payload=f"buy_stars_{current_user_id}_{amount}",
+            currency="XTR",
+            provider_token="",
+            prices=[LabeledPrice(label="Stars", amount=amount)],
+        )
+    except Exception as e:
+        # Не "роняем" запрос в прозрачный 500. Логируем причину и возвращаем
+        # понятную ошибку, чтобы фронтенд показал внятное сообщение вместо
+        # «Сервер недоступен».
+        print(f"[BUY STARS ERROR] {e}")
+        return {
+            "status": "error",
+            "message": "Ошибка при взаимодействии с Telegram API. Попробуйте позже.",
+        }
     return {"status": "success", "invoice_link": invoice_link}
 
 

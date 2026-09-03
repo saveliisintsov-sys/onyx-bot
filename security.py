@@ -20,9 +20,13 @@ from urllib.parse import parse_qsl
 
 from fastapi import Depends, Header, HTTPException
 
-# Максимальный «возраст» initData в секундах. Telegram не рекомендует доверять
-# данным старше одной минуты — за это время подпись может быть переиспользована.
-INIT_DATA_MAX_AGE_SEC = 60
+# Максимальный «возраст» initData в секундах.
+# Telegram официально рекомендует считать initData валидным до 24 часов.
+# Раньше был жёсткий лимит в 60 сек: т.к. initData НЕ обновляется внутри сессии
+# Mini App, игрок, проведший на странице больше минуты, начинал получать
+# «initData устарел» и все /api/* падали. 86400 = 24 часа снимает эту проблему,
+# не ослабляя криптографическую проверку подписи (HMAC-SHA256).
+INIT_DATA_MAX_AGE_SEC = 86400
 
 
 def _secret_key(bot_token: str) -> bytes:
