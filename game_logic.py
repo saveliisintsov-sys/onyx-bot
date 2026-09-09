@@ -20,6 +20,22 @@ from datetime import datetime, timedelta
 from database import JackpotPool, SessionLocal, User, UserInventoryItem
 
 
+def _log(msg):
+    """Безопасное логирование, устойчивое к кодировке консоли.
+
+    Логирование НЕ должно ронять транзакцию: на Windows (cp1252) print() с
+    эмодзи (⭐, 🎁) бросает UnicodeEncodeError прямо внутри try-блока, из-за
+    чего награда уже закоммичена, но наружу возвращается ошибка.
+    """
+    try:
+        print(msg)
+    except Exception:
+        try:
+            print(msg.encode('ascii', 'replace').decode('ascii'))
+        except Exception:
+            pass
+
+
 class SpinLimitError(Exception):
     """Нарушение лимита бесплатного прокрута (раз в 24 часа).
     Перехватывается на уровне эндпоинта и превращается в 400 Bad Request.
@@ -95,22 +111,29 @@ NFT_GIFTS = [
 MIN_NFT_COST = min(g['stars_value'] for g in NFT_GIFTS)
 
 SPIN_COST = 150.0  # Фиксированная цена платной рулетки
-# Доля стоимости прокрута (20%), которая идёт в Невидимую копилку (current_amount).
+# Доля стоимости прокрута (20%), которая идёт в Невидимый банк (bank_balance).
 SPIN_FEE_TO_BANK = SPIN_COST * 0.20
 
-# Правило заполнения копилки: считается полной при current_amount >= target_amount * 1.20
-PIGGYBANK_FILL_FACTOR = 1.20
-# Вероятность выпадения NFT при КАЖДОМ заполнении копилки (1.0 = гарантированно).
-JACKPOT_PROBABILITY = 1.0
-# Диапазон нового случайного target_amount после выдачи супер-приза.
-JACKPOT_TARGET_MIN = 2000.0
-JACKPOT_TARGET_MAX = 6000.0
+# === ТРЕБОВАНИЕ БИЗНЕС-ЛОГИКИ «Невидимый банк» ===
+# NFT можно выдать ТОЛЬКО если: Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR.
+# Маржа (+20%) гарантирует запас проекта при каждой выплате.
+BANK_MARGIN_FACTOR = 1.20
+
+# Нижняя и верхняя граница случайных Star-наград.
+FREE_SPIN_MIN_STARS = 1    # Бесплатная рулетка: ТОЛЬКО 1..5 звёзд.
+FREE_SPIN_MAX_STARS = 5
+PAID_SPIN_STARS_MIN = 10.0  # Утешительный приз платной рулетки, когда банк мал.
+PAID_SPIN_STARS_MAX = 70.0
 
 
-def _get_pool(db):
+def _get_pool(db, lock: bool = False):
     """Возвращает запись JackpotPool, создавая её при необходимости,
-    и гарантирует, что key-поля копилки не являются NULL."""
-    pool = db.query(JackpotPool).first()
+    гарантирует, что key-поля (включая bank_balance) не NULL,
+    и при первом обращении переносит накопленные legacy-значения в bank_balance."""
+    q = db.query(JackpotPool)
+    if lock:
+        q = q.with_for_update()
+    pool = q.first()
     if not pool:
         pool = JackpotPool(
             current_pool=0.0,
@@ -119,28 +142,32 @@ def _get_pool(db):
             total_stars_bank=0.0,
             current_amount=0.0,
             target_amount=5000.0,
+            bank_balance=0.0,
         )
         db.add(pool)
         db.flush()
-    if pool.current_pool is None:
-        pool.current_pool = 0.0
-    if pool.margin_reserve is None:
-        pool.margin_reserve = 0.0
+    # Подстраховка от NULL-значений в legacy-колонках.
     if pool.total_stars_bank is None:
-        # Новая колонка в старой БД — подстрахуемся, чтобы накопленные
-        # до миграции Stars не пропали (возьмём из исторического пула).
         pool.total_stars_bank = float(pool.current_pool or 0.0)
     if pool.current_amount is None:
         pool.current_amount = 0.0
     if pool.target_amount is None:
         pool.target_amount = 5000.0
+    if pool.margin_reserve is None:
+        pool.margin_reserve = 0.0
+    if pool.current_pool is None:
+        pool.current_pool = 0.0
+    if pool.bank_balance is None:
+        # Первый заход после миграции: берём накопленный баланс банка
+        # из legacy total_stars_bank / current_pool, чтобы ничего не потерять.
+        pool.bank_balance = float(pool.total_stars_bank or pool.current_pool or 0.0)
     return pool
 
 
 def process_donation(user_id: int, stars_amount: float):
     """Обработка успешной оплаты Telegram Stars:
     - Купленное количество Stars (stars_amount) зачисляется на user.balance строго 1:1
-    - 80% суммы идет в «Невидимый банк» (total_stars_bank), 20% — в маржу владельца
+    - 80% суммы идёт в «Невидимый банк» (bank_balance), 20% — в маржу владельца
     - Возвращает новый актуальный баланс (или None при ошибке)
     """
     db = SessionLocal()
@@ -148,11 +175,15 @@ def process_donation(user_id: int, stars_amount: float):
         margin = stars_amount * 0.20
         pool_addition = stars_amount * 0.80
 
-        pool = _get_pool(db)
+        pool = _get_pool(db, lock=True)
 
         pool.current_pool += pool_addition
         pool.margin_reserve += margin
-        pool.total_stars_bank += pool_addition  # «Невидимый банк» пополняется с доната
+        # «Невидимый банк» пополняется с доната: каждый донат напрямую
+        # увеличивает bank_balance, который оплачивает NFT-выплаты.
+        pool.bank_balance = float(pool.bank_balance or 0.0) + pool_addition
+        # Держим legacy-колонку синхронной (для обратной совместимости).
+        pool.total_stars_bank = pool.bank_balance
 
         # Зачисляем игроку ровно то количество Stars, которое он купил (1 TG Star = 1 звезда баланса)
         # with_for_update() фиксирует строку на запись внутри транзакции, чтобы параллельные
@@ -166,8 +197,8 @@ def process_donation(user_id: int, stars_amount: float):
         db.commit()
 
         new_balance = round(float(user.balance), 2)
-        print(f'[DONATION SUCCESS] Пользователь {user_id} пополнил баланс на {stars_amount} Stars. '
-              f'Новый баланс: {new_balance}. Невидимый банк: {round(pool.total_stars_bank, 2)}')
+        _log(f'[DONATION SUCCESS] Пользователь {user_id} пополнил баланс на {stars_amount} Stars. '
+             f'Новый баланс: {new_balance}. Невидимый банк: {round(pool.bank_balance, 2)}')
         return new_balance
     except Exception as e:
         print(f'[DONATION ERROR] {e}')
@@ -198,8 +229,10 @@ def handle_free_spin(user_id: int):
             # Нарушение 24-часового лимита -> эндпоинт вернёт 400 Bad Request
             raise SpinLimitError()
 
-        # Точное количество звёзд (целое число от 5 до 15)
-        reward = float(random.randint(5, 15))
+        # Точное количество звёзд (целое число от 1 до 5).
+        # ГАРАНТИЯ: бесплатная рулетка ВСЕГДА возвращает только низкодоходные
+        # звёзды. Никаких NFT, предметов или вычетов из банка.
+        reward = float(random.randint(FREE_SPIN_MIN_STARS, FREE_SPIN_MAX_STARS))
         user.balance += reward
         user.last_free_spin_at = now
         db.commit()
@@ -222,14 +255,21 @@ def handle_free_spin(user_id: int):
         db.close()
 
 
-def _random_piggy_target() -> float:
-    """Новое случайное значение цели копилки после выдачи супер-приза."""
-    return round(random.uniform(JACKPOT_TARGET_MIN, JACKPOT_TARGET_MAX), 2)
+def _pick_grand_prize(bank_balance: float) -> dict:
+    """Выбирает доступный к выдаче NFT на основе баланса «Невидимого банка».
 
-
-def _pick_grand_prize() -> dict:
-    """Главный подарок: случайный NFT из каталога."""
-    return random.choice(NFT_GIFTS)
+    Доступен только тот NFT, чья цена с маржой (+20%) не превышает bank_balance:
+        Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR
+    Среди доступных кандидатов выбирается случайный.
+    Если кандидатов нет — возвращает None (срабатывает fallback на звёзды).
+    """
+    eligible = [
+        g for g in NFT_GIFTS
+        if bank_balance >= float(g['stars_value']) * BANK_MARGIN_FACTOR
+    ]
+    if not eligible:
+        return None
+    return random.choice(eligible)
 
 
 def _add_nft_to_inventory(db, user_id: int, nft: dict):
@@ -247,25 +287,25 @@ def _add_nft_to_inventory(db, user_id: int, nft: dict):
 
 
 def handle_paid_spin(user_id: int):
-    """Логика ПЛАТНОЙ рулетки (за 150 звезд) на основе «Невидимой копилки»:
+    """Логика ПЛАТНОЙ рулетки (за 150 звезд) на основе «Невидимого банка».
 
+    Строгое правило выдачи NFT:
+        Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR  (маржа +20%)
+
+    Алгоритм:
     - Списываем 150 ⭐ у пользователя.
-    - 20% от стоимости прокрута (30 ⭐) зачисляем в Невидимую копилку (current_amount).
-    - Копилка считается полной, когда current_amount >= target_amount * 1.20.
-    - Если копилка полна и сработала вероятность (по умолчанию 100%):
-        * игрок получает Главный Подарок (случайный NFT),
-        * NFT записывается в user_inventory текущего юзера,
-        * стоимость NFT списывается из «Невидимого банка» total_stars_bank,
-        * current_amount сбрасывается в 0, a target_amount получает новое
-          случайное значение.
-    - Иначе — обычный утешительный приз звёздами, копилка продолжает копить.
+    - 20% от стоимости прокрута (30 ⭐) зачисляем в bank_balance.
+    - Ищем NFT, доступные по бюджету: Bank_Balance >= NFT_Price * 1.20.
+    - Если такие есть — случайный из них выдаётся игроку, а его номинальная
+      стоимость (NFT_Price) списывается из bank_balance.
+    - Если банк мал (нет ни одного доступного NFT) — ВЫДАЁМ ТОЛЬКО звёзды,
+      банк продолжает копиться. Никогда НЕ уходим «в минус».
     """
     db = SessionLocal()
     try:
-        # with_for_update() — фиксируем строку пользователя на запись ДО проверки баланса,
-        # чтобы два параллельных прокрута не списали себе по 150 звёзд с одного остатка.
+        # with_for_update() — защита от гонки при записи баланса пользователя.
         user = db.query(User).filter_by(id=user_id).with_for_update().first()
-        pool = _get_pool(db)
+        pool = _get_pool(db, lock=True)
 
         if not user or user.balance < SPIN_COST:
             return {'status': 'error', 'message': 'Недостаточно звезд для прокрута'}
@@ -273,32 +313,27 @@ def handle_paid_spin(user_id: int):
         # Списываем 150 звезд за попытку
         user.balance -= SPIN_COST
 
-        # Платная рулетка пополняет и «Невидимый банк», и Невидимую копилку
-        pool.total_stars_bank += SPIN_FEE_TO_BANK
-        pool.current_amount += SPIN_FEE_TO_BANK
+        # Каждый платный прокрут пополняет «Невидимый банк».
+        pool.bank_balance = float(pool.bank_balance or 0.0) + SPIN_FEE_TO_BANK
+        pool.total_stars_bank = pool.bank_balance  # синхронизируем legacy-колонку
 
-        # ПРОВЕРКА КОПИЛКИ: полна при current_amount >= target_amount * 1.20
-        piggy_filled = pool.current_amount >= (pool.target_amount * PIGGYBANK_FILL_FACTOR)
-        jackpot_won = piggy_filled and (random.random() < JACKPOT_PROBABILITY)
+        bank_balance = float(pool.bank_balance)
 
-        if jackpot_won:
-            nft = _pick_grand_prize()
+        # Доступные к выдаче NFT (по бюджету банка с маржой 1.20).
+        nft = _pick_grand_prize(bank_balance)
 
-            # Главный подарок записывается в инвентарь текущего юзера
+        if nft is not None:
+            # Платим номинальную стоимость NFT из банка (не уходим в минус).
+            pool.bank_balance = max(0.0, bank_balance - float(nft['stars_value']))
+            pool.total_stars_bank = pool.bank_balance
+
+            # Записываем подарок в инвентарь игрока.
             _add_nft_to_inventory(db, user_id, nft)
-
-            # Оплачиваем подарок из «Невидимого банка» (не уходим в минус)
-            bank_cost = min(nft['stars_value'], pool.total_stars_bank)
-            pool.total_stars_bank -= bank_cost
-
-            # СБРОС КОПИЛКИ: обнуляем накопленное и берём новую случайную цель
-            pool.current_amount = 0.0
-            pool.target_amount = _random_piggy_target()
 
             db.commit()
 
-            print(f'[PAID SPIN][JACKPOT] Пользователь {user_id} выиграл Главный Подарок NFT: '
-                  f'{nft["label"]} ({nft["stars_value"]} ⭐). Новая цель копилки: {pool.target_amount}')
+            _log(f'[PAID SPIN][NFT] Пользователь {user_id} получил NFT: '
+                 f'{nft["label"]} ({nft["stars_value"]} ⭐). Банк: {round(pool.bank_balance, 2)}')
             return {
                 'status': 'success',
                 'reward_type': 'nft_gift',
@@ -311,12 +346,12 @@ def handle_paid_spin(user_id: int):
                     'emoji': nft.get('emoji', '🎁'),
                     'stars_value': nft['stars_value'],
                 },
-                'message': f'🔥 ДЖЕКПОТ! Вы сорвали Главный Подарок: {nft["label"]} '
+                'message': f'🎁 Вам выпал подарок: {nft["label"]} '
                            f'(стоимостью {int(nft["stars_value"])} ⭐)!',
             }
 
-        # Если копилка ещё не заполнена — выдаём утешительный приз звёздами
-        reward = random.uniform(10.0, 70.0)
+        # --- FALLBACK: банк мал — выдаём ТОЛЬКО звёзды, копилка продолжает копить.
+        reward = random.uniform(PAID_SPIN_STARS_MIN, PAID_SPIN_STARS_MAX)
         user.balance += reward
         db.commit()
 
@@ -325,7 +360,7 @@ def handle_paid_spin(user_id: int):
             'reward_type': 'stars',
             'amount': round(reward, 2),
             'new_balance': round(user.balance, 2),
-            'message': f'Вы выиграли +{round(reward, 2)} ⭐. Копилка копит на Главный Подарок — крутите еще!',
+            'message': f'Вы выиграли +{round(reward, 2)} ⭐. Банк копит на Главный Подарок — крутите еще!',
         }
     except Exception as e:
         print(f'[PAID SPIN ERROR] {e}')

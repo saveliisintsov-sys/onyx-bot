@@ -27,13 +27,14 @@ class User(Base):
 class JackpotPool(Base):
     """Скрытый банк игры.
 
-    - current_amount   — НЕВИДИМАЯ КОПИЛКА: накапливается 20% от каждого
-      платного прокрута. Когда current_amount >= target_amount * 1.20 —
-      копилка считается полной и игроку выпадает Главный Подарок (NFT).
-    - target_amount    — цель копилки. После выдачи супер-приза сбрасывается
-      на новое случайное значение, а current_amount обнуляется.
-    - total_stars_bank — «Невидимый банк»: фонд Stars для оплаты NFT-выплат
-      (растёт с донатов и прокрутов, из него списывается стоимость NFT).
+    - current_amount   — legacy-колонка «НЕВИДИМОЙ КОПИЛКИ» (оставлена для обратной
+      совместимости; в новой логике НЕ используется для решения о выдаче).
+    - target_amount    — legacy-цель копилки (оставлена для обратной совместимости).
+    - bank_balance     — НЕВИДИМЫЙ БАНК (источник правды для выдачи NFT).
+      Каждый платный прокрут (SPIN_FEE_TO_BANK) и донат (80%) пополняют его.
+      NFT может быть выдан только если bank_balance >= NFT_Price * 1.20,
+      после чего номинальная стоимость NFT вычитается из bank_balance.
+    - total_stars_bank — legacy-колонка, синхронизируется с bank_balance для совместимости.
     - current_pool / target_pool / margin_reserve — исторические поля
       (оставлены для обратной совместимости со старыми БД).
     """
@@ -44,9 +45,10 @@ class JackpotPool(Base):
     target_pool = Column(Float, default=5000.0)  # Исторический порог приза
     margin_reserve = Column(Float, default=0.0)  # Маржа (20%)
     pending_winner_id = Column(BigInteger, nullable=True)  # Очередь на получение приза
-    total_stars_bank = Column(Float, default=0.0)  # НЕВИДИМЫЙ БАНК: сумма Stars для NFT-выплат
-    current_amount = Column(Float, default=0.0)  # КОПИЛКА: накопленная сумма (20% от прокрутов)
-    target_amount = Column(Float, default=5000.0)  # Цель копилки (полна при * 1.20)
+    total_stars_bank = Column(Float, default=0.0)  # legacy: синхронизируется с bank_balance
+    current_amount = Column(Float, default=0.0)  # legacy копилка (не используется для выдачи)
+    target_amount = Column(Float, default=5000.0)  # legacy цель копилки
+    bank_balance = Column(Float, nullable=False, default=0.0)  # НЕВИДИМЫЙ БАНК (источник правды)
 
 
 class UserInventoryItem(Base):
@@ -148,6 +150,19 @@ def _migrate_existing_tables():
                     conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN target_amount FLOAT DEFAULT 5000.0"))
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка jackpot_pool.target_amount')
+
+            # 1c. bank_balance — НЕВИДИМЫЙ БАНК (источник правды для выдачи NFT).
+            #     Создаём колонку и переносим в неё уже накопленные legacy-значения,
+            #     чтобы существующий «Невидимый банк» не обнулился при миграции.
+            if 'bank_balance' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN bank_balance FLOAT DEFAULT 0.0"))
+                    conn.execute(text(
+                        "UPDATE jackpot_pool SET bank_balance = "
+                        "COALESCE(total_stars_bank, current_pool, 0.0)"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка jackpot_pool.bank_balance (с переносом legacy-банка)')
 
         # 2. Таблица инвентаря NFT создается через create_all выше,
         #    но на случай старых версий SQLAlchemy продублируем проверку.
