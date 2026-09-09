@@ -370,6 +370,23 @@ def handle_paid_spin(user_id: int):
         db.close()
 
 
+def _fmt_dt(value):
+    """Аккуратно сериализует acquired_at в ISO-строку.
+
+    acquired_at теперь DateTime-колонка, но в старых БД хранились строки
+    (в т.ч. с 'T'-разделителем). Возвращаем JSON-совместимую строку.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    # legacy-строка: пробуем распарсить в datetime, иначе отдаём как есть.
+    try:
+        return datetime.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return str(value)
+
+
 def get_user_inventory(user_id: int):
     """Возвращает список NFT-подарков пользователя из базы данных."""
     db = SessionLocal()
@@ -384,7 +401,7 @@ def get_user_inventory(user_id: int):
                 'icon_path': it.icon_path,
                 'emoji': it.emoji or '🎁',
                 'stars_value': it.stars_value,
-                'acquired_at': it.acquired_at,
+                'acquired_at': _fmt_dt(it.acquired_at),
             }
             for it in items
         ]

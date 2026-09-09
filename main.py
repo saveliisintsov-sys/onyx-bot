@@ -23,7 +23,7 @@ from game_logic import (
     get_user_inventory,
 )
 # Импортируем модель пользователя и функцию чтения записи юзера
-from database import SessionLocal, User
+from database import SessionLocal, User, get_db, init_db
 # Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
 from security import get_current_user
 
@@ -241,5 +241,8 @@ async def buy_stars(req: BuyStarsRequest, current_user_id: int = Depends(get_cur
 @app.on_event("startup")
 async def on_startup():
     logging.basicConfig(level=logging.INFO)
+    # Гарантируем создание/миграцию БД при старте приложения
+    # (помимо инициализации при импорте database.py).
+    await asyncio.to_thread(init_db)
     print("🤖 Бот и API успешно запущены в едином процессе!")
     asyncio.create_task(dp.start_polling(bot))

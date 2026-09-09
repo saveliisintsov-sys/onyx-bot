@@ -8,7 +8,19 @@
 import datetime
 import os
 
-from sqlalchemy import BigInteger, Column, DateTime, Float, Integer, String, create_engine, event, inspect, text
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    create_engine,
+    event,
+    inspect,
+    text,
+)
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 Base = declarative_base()
@@ -22,6 +34,7 @@ class User(Base):
     balance = Column(Float, nullable=False, default=0.0)  # Баланс Stars (новый пользователь получает строго 0)
     invite_count = Column(Integer, default=0)  # Счетчик рефералов
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
+    created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
 
 
 class JackpotPool(Base):
@@ -54,55 +67,76 @@ class JackpotPool(Base):
 class UserInventoryItem(Base):
     """Инвентарь игрока: выпавшие NFT-подарки.
 
-    Записывается на сервере в момент выпадения на платной рулетке,
-    чтобы инвентарь сохранялся на всех устройствах пользователя.
+    Записывается на сервере в момент выпадения на платной рулетке.
+    user_id ссылается на users.id (внешний ключ).
     """
     __tablename__ = 'user_inventory'
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(BigInteger, index=True, nullable=False)  # Telegram ID
+    user_id = Column(BigInteger, ForeignKey('users.id'), index=True, nullable=False)  # Telegram ID
     item_id = Column(String, nullable=False)  # Уникальный id предмета (напр. 'candycane')
     label = Column(String, nullable=False)  # Название NFT (напр. 'Candy Cane')
     icon_path = Column(String, nullable=True)  # Имя файла картинки (напр. 'candycane_nft.png')
     emoji = Column(String, nullable=True)  # Эмодзи для fallback
     stars_value = Column(Float, nullable=False, default=0.0)  # Стоимость NFT в Stars
-    acquired_at = Column(String, nullable=False,
-                         default=lambda: datetime.datetime.utcnow().isoformat())  # Дата получения
+    acquired_at = Column(DateTime, nullable=False,
+                         default=datetime.datetime.utcnow)  # Дата получения NFT
 
 
 # --- ГЛАВНОЕ ИСПРАВЛЕНИЕ ---
-# check_same_thread=False разрешает FastAPI и aiogram безопасно дергать SQLite из разных фоновых потоков
-# Путь к БД берётся из окружения (в docker-compose это /app/data/onyx_game.db),
-# по умолчанию данные живут в каталоге data/ внутри проекта.
+# check_same_thread=False разрешает FastAPI и aiogram безопасно дергать SQLite из разных фоновых потоков.
+# Приоритет движка:
+#   1) явный DATABASE_URL (например PostgreSQL: postgresql+psycopg2://...);
+#   2) DATABASE_PATH (путь к файлу SQLite, используется в docker-compose);
+#   3) sqlite:///./data/onyx_game.db по умолчанию.
+DATABASE_URL = os.getenv("DATABASE_URL")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/onyx_game.db")
 
-# Обеспечиваем существование каталога для файла БД (Docker не должен создавать папку вместо файла).
-_db_dir = os.path.dirname(DATABASE_PATH)
-if _db_dir:
-    os.makedirs(_db_dir, exist_ok=True)
 
-engine = create_engine(
-    f"sqlite:///{DATABASE_PATH}",
-    echo=False,
-    connect_args={"check_same_thread": False},
-    pool_pre_ping=True,
-)
+def _build_engine():
+    if DATABASE_URL:
+        # Продакшен: PostgreSQL / любой SQLAlchemy URL.
+        return create_engine(DATABASE_URL, echo=False, pool_pre_ping=True)
+
+    # Локальная разработка / SQLite-файл.
+    db_dir = os.path.dirname(DATABASE_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    return create_engine(
+        f"sqlite:///{DATABASE_PATH}",
+        echo=False,
+        connect_args={"check_same_thread": False},
+        pool_pre_ping=True,
+    )
 
 
-# Включаем критичные PRAGMA для продакшен-работы SQLite:
+engine = _build_engine()
+
+
+# Включаем критичные PRAGMA для продакшен-работы SQLite (только для sqlite-диалекта):
 #  - journal_mode=WAL — конкурентные чтения/записи без частых блокировок;
 #  - busy_timeout=5000 — ждать до 5 сек вместо мгновенного "database is locked";
-#  - foreign_keys=ON — поддержка внешних ключей (если появятся).
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragma(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA busy_timeout=5000")
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.close()
+#  - foreign_keys=ON — поддержка внешних ключей (users.id <-> user_inventory.user_id).
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+
+def get_db():
+    """FastAPI-зависимость: открывает сессию и гарантированно закрывает её."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 def init_db():
@@ -111,25 +145,67 @@ def init_db():
     # Для уже существующих таблиц (jackpot_pool) новый столбец добавляем вручную.
     Base.metadata.create_all(engine)
     _migrate_existing_tables()
+    _seed_defaults()
+
+
+def _seed_defaults():
+    """Сеет обязательные стартовые записи (например, единственную строку JackpotPool-банка)."""
+    try:
+        db = SessionLocal()
+        try:
+            if db.query(JackpotPool).first() is None:
+                pool = JackpotPool(
+                    current_pool=0.0,
+                    target_pool=5000.0,
+                    margin_reserve=0.0,
+                    total_stars_bank=0.0,
+                    current_amount=0.0,
+                    target_amount=5000.0,
+                    bank_balance=0.0,
+                )
+                db.add(pool)
+                db.commit()
+                print('[DB SEED] Создана единственная запись JackpotPool (Невидимый банк)')
+        finally:
+            db.close()
+    except Exception as e:
+        print(f'[DB SEED ERROR] {e}')
 
 
 def _migrate_existing_tables():
-    """Добавляет новые колонки в существующие SQLite-таблицы (идемпотентно)."""
+    """Добавляет новые колонки в существующие таблицы (идемпотентно).
+
+    Поддержка SQLite и PostgreSQL: тип колонки выбирается по диалекту.
+    SQLite не поддерживает 'ALTER ... ADD COLUMN IF NOT EXISTS', поэтому проверяем
+    наличие колонки вручную через inspector.
+    """
     try:
         inspector = inspect(engine)
+        col_type = "TIMESTAMP" if engine.dialect.name == "postgresql" else "DATETIME"
 
-        # 0. Серверный лимит бесплатного прокрута: колонка last_free_spin_at в users
+        # 0. Пользователи: серверный лимит бесплатного прокрута + дата регистрации
         if 'users' in inspector.get_table_names():
-            columns = [col['name'] for col in inspector.get_columns('users')]
+            columns = {c['name'] for c in inspector.get_columns('users')}
             if 'last_free_spin_at' not in columns:
                 with engine.connect() as conn:
-                    conn.execute(text("ALTER TABLE users ADD COLUMN last_free_spin_at DATETIME"))
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN last_free_spin_at {col_type}"))
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.last_free_spin_at')
 
+            if 'created_at' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN created_at {col_type}"))
+                    # Бэкфилл для уже существующих пользователей.
+                    conn.execute(
+                        text("UPDATE users SET created_at = :now WHERE created_at IS NULL"),
+                        {"now": datetime.datetime.utcnow()},
+                    )
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.created_at')
+
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():
-            columns = [col['name'] for col in inspector.get_columns('jackpot_pool')]
+            columns = {c['name'] for c in inspector.get_columns('jackpot_pool')}
 
             # 1a. total_stars_bank — «Невидимый банк»
             if 'total_stars_bank' not in columns:
@@ -169,6 +245,18 @@ def _migrate_existing_tables():
         if 'user_inventory' not in inspector.get_table_names():
             Base.metadata.create_all(engine, tables=[UserInventoryItem.__table__])
             print('[DB MIGRATION] Создана таблица user_inventory')
+
+        # 3. Нормализуем acquired_at из legacy-ISO ("T"-разделитель) в формат,
+        #    который читает SQLAlchemy DateTime (пробел), чтобы не сломать чтение
+        #    записей, созданных до перехода на DateTime-колонку.
+        elif 'acquired_at' in {c['name'] for c in inspector.get_columns('user_inventory')}:
+            with engine.connect() as conn:
+                conn.execute(text(
+                    "UPDATE user_inventory SET acquired_at = replace(acquired_at, 'T', ' ') "
+                    "WHERE acquired_at LIKE '%T%'"
+                ))
+                conn.commit()
+            print('[DB MIGRATION] user_inventory.acquired_at приведён к каноническому формату')
     except Exception as e:
         print(f'[DB MIGRATION ERROR] {e}')
 
