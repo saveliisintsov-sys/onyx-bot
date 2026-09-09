@@ -7,7 +7,7 @@ import time
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from aiogram import Bot, Dispatcher
@@ -123,6 +123,10 @@ dp.include_router(bot_router)
 # 4. --- Эндпоинты API ---
 class BuyStarsRequest(BaseModel):
     amount: int
+    # Фронтенд шлёт ещё и user_id, но сервер ДОВЕРЯЕТ только валидированному
+    # initData из заголовка. Явно игнорируем любые лишние поля, чтобы запрос
+    # с лишними ключами не превращался в 422 Unprocessable Entity.
+    model_config = ConfigDict(extra="ignore")
 
 # --- Эндпоинт health: быстрая проверка, что бэкенд отвечает за Nginx (/api/health) ---
 @app.get("/api/health")

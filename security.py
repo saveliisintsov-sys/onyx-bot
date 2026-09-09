@@ -112,14 +112,40 @@ def get_bot_token() -> str:
 
 
 def get_current_user(
-        x_telegram_init_data: str = Header(..., alias="X-Telegram-Init-Data"),
+        x_telegram_init_data: str | None = Header(None, alias="X-Telegram-Init-Data"),
+        authorization: str | None = Header(None, alias="Authorization"),
         bot_token: str = Depends(get_bot_token),
 ) -> int:
-    """FastAPI-зависимость: валидирует заголовок X-Telegram-Init-Data
-    и возвращает user_id, извлечённый строго из подписанных данных.
+    """FastAPI-зависимость: валидирует initData и возвращает user_id.
+
+    КРИТИЧНО для iOS Telegram Mini App:
+    - Заголовок НЕ обязателен (Header(None)): если он отсутствует, FastAPI
+      больше не отвечает автоматическим 422 Unprocessable Entity. Вместо этого
+      мы сами отдаём понятный 401 с JSON {"detail": ...}.
+    - Поддерживаем два способа передачи подписи:
+        1) X-Telegram-Init-Data: <initData>
+        2) Authorization: tma <initData>   (используют официальные SDK многих клиентов)
+      Это закрывает случай, когда iOS-WebView по какой-то причине отбрасывает
+      кастомный заголовок X-Telegram-Init-Data, но передаёт Authorization.
     """
+    init_data = x_telegram_init_data or ""
+
+    # Fallback: берём initData из Authorization (tma/bearer или просто строка).
+    if not init_data and authorization:
+        if authorization.lower().startswith("tma "):
+            init_data = authorization[4:].strip()
+        elif authorization.lower().startswith("bearer "):
+            init_data = authorization[7:].strip()
+        else:
+            init_data = authorization.strip()
+
+    if not init_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Отсутствует заголовок X-Telegram-Init-Data (или Authorization: tma ...)",
+        )
     try:
-        data = validate_init_data(x_telegram_init_data, bot_token)
+        data = validate_init_data(init_data, bot_token)
         return extract_user_id(data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

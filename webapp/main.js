@@ -92,21 +92,101 @@ function getUserId() {
 // X-Telegram-Init-Data, чтобы бэкенд мог проверить HMAC-подпись и достать user_id.
 // В браузере вне Telegram (демо-режим) вернёт пустую строку.
 function getInitData() {
+    // Приоритет: официальное поле WebApp.initData.
+    // Fallback: парсим initData напрямую из URL (hash #tgWebAppData=... или query ?tgWebAppData=...).
+    // Это критично для iOS Telegram Mini App, где SDK иногда не успевает проставить
+    // window.Telegram.WebApp.initData к моменту первого fetch, либо initData приходит
+    // ТОЛЬКО во fragment URL. Без initData бэкенд отвечает 401/400 -> "Сервер недоступен".
     try {
         const tg = window.Telegram && window.Telegram.WebApp;
-        return (tg && typeof tg.initData === 'string' && tg.initData.length) ? tg.initData : '';
+        if (tg && typeof tg.initData === 'string' && tg.initData.length) {
+            return tg.initData;
+        }
+        // fallback 1: fragment (iOS передаёт initData после #tgWebAppData=)
+        const raw = (window.location.hash || '').replace(/^#/, '');
+        if (raw.indexOf('tgWebAppData=') === 0) {
+            return decodeURIComponent(raw.slice('tgWebAppData='.length));
+        }
+        // fallback 2: query-параметр
+        const qParams = new URLSearchParams(window.location.search);
+        const qData = qParams.get('tgWebAppData');
+        if (qData) return qData;
     } catch (e) {
-        return '';
+        /* ignore */
     }
+    return '';
+}
+
+// Сообщаем Telegram, что приложение готово, и раскрываем его на весь экран.
+// Без ready() iOS-WebView может держать окно в свёрнутом виде, а часть запросов делать до инициализации.
+try {
+    if (window.Telegram && window.Telegram.WebApp) {
+        if (typeof window.Telegram.WebApp.ready === 'function') window.Telegram.WebApp.ready();
+        if (typeof window.Telegram.WebApp.expand === 'function') window.Telegram.WebApp.expand();
+        if (typeof window.Telegram.WebApp.disableVerticalSwipes === 'function') window.Telegram.WebApp.disableVerticalSwipes();
+    }
+} catch (e) {
+    /* ignore */
 }
 
 // Базовые заголовки для всех запросов к /api/*.
 // Бэкенд (security.get_current_user) требует заголовок X-Telegram-Init-Data;
-// без него все /api/* отвечают 422, из-за чего UI показывал "Сервер недоступен".
+// без него (или с пустым initData на iOS) все /api/* отвечают 422/401/400,
+// из-за чего UI показывал "Сервер недоступен".
 function apiHeaders(extra) {
-    const headers = { 'X-Telegram-Init-Data': getInitData() };
+    const headers = {
+        'X-Telegram-Init-Data': getInitData(),
+        'Accept': 'application/json',
+    };
     if (extra) Object.assign(headers, extra);
     return headers;
+}
+
+// Единая обёртка над fetch: всегда шлёт заголовок авторизации,
+// корректно разбирает ответы FastAPI ({status,message} ИЛИ {detail}) и вместо
+// "Сервер недоступен" показывает КОНКРЕТНУЮ причину (401 авторизация / 400 лимит / 5xx).
+async function apiFetch(path, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = apiHeaders((options && options.headers) || {});
+
+    let response;
+    try {
+        response = await fetch(path, opts);
+    } catch (e) {
+        // Сетевая ошибка (нет связи, TLS, CORS-блок на iOS) — это единственный случай,
+        // когда честно уместно показать "Сервер недоступен".
+        const err = new Error('Сервер недоступен. Проверьте соединение.');
+        err.status = 0;
+        err.isNetwork = true;
+        throw err;
+    }
+
+    // Разбираем JSON-ответ (FastAPI отдаёт {status,message} для своих ошибок
+    // и {detail} для HTTPException/422).
+    let data = null;
+    try {
+        data = await response.json();
+    } catch (e) {
+        data = null;
+    }
+
+    let message = null;
+    if (data && typeof data === 'object') {
+        if (typeof data.message === 'string') message = data.message;
+        else if (typeof data.detail === 'string') message = data.detail;
+        else if (Array.isArray(data.detail)) {
+            message = data.detail.map(function (d) { return (d && d.msg) ? d.msg : ''; }).filter(Boolean).join('; ') || null;
+        }
+    }
+
+    if (!response.ok) {
+        const err = new Error(message || ('Ошибка сервера (HTTP ' + response.status + ')'));
+        err.status = response.status;
+        err.data = data;
+        throw err;
+    }
+    if (data && message) data.message = message;
+    return data;
 }
 
 // Загружает актуальный баланс из БД через GET /api/user и обновляет UI.
@@ -118,8 +198,7 @@ async function loadUserBalance(attempts) {
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-            const response = await fetch('/api/user?user_id=' + userId, { headers: apiHeaders() });
-            const data = await response.json();
+            const data = await apiFetch('/api/user?user_id=' + userId, { method: 'GET' });
 
             if (data && data.status === 'success' && data.user && typeof data.user.balance !== 'undefined') {
                 currentStars = Number(data.user.balance) || 0;
@@ -587,22 +666,32 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
     let serverData;
 
     try {
-        const response = await fetch(endpoint, {
+        serverData = await apiFetch(endpoint, {
             method: 'POST',
-            headers: apiHeaders({ 'Content-Type': 'application/json' }),
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ user_id: userId })
         });
-        serverData = await response.json();
-
-        if (serverData.status !== 'success') {
-            isSpinning = false;
-            openModalWindow("ОШИБКА", serverData.message, "ЗАКРЫТЬ", "close");
-            return; // Прерываем крутку, если бэкенд не пустил
-        }
     } catch (error) {
-        console.error("Ошибка соединения с бэкендом:", error);
+        console.error('Ошибка соединения с бэкендом:', error);
         isSpinning = false;
-        openModalWindow("ОШИБКА", "Сервер недоступен", "ЗАКРЫТЬ", "close");
+        // apiFetch уже собрал конкретную причину (401 авторизация / 400 лимит / 422 / сеть).
+        // Показываем её вместо пустого "Сервер недоступен".
+        let errMsg = 'Сервер недоступен';
+        if (error && error.status === 0) {
+            errMsg = error.message; // сеть/TLS/CORS — "Сервер недоступен. Проверьте соединение."
+        } else if (error && error.status) {
+            errMsg = error.message || ('Ошибка сервера (HTTP ' + error.status + ')');
+            if (error.status === 401) {
+                errMsg = 'Ошибка авторизации. Закройте и снова откройте игру из Telegram.';
+            }
+        }
+        openModalWindow('ОШИБКА', errMsg, 'ЗАКРЫТЬ', 'close');
+        return; // Прерываем крутку, если бэкенд не пустил
+    }
+
+    if (serverData.status !== 'success') {
+        isSpinning = false;
+        openModalWindow('ОШИБКА', serverData.message || 'Не удалось выполнить прокрут', 'ЗАКРЫТЬ', 'close');
         return;
     }
 
@@ -1087,8 +1176,7 @@ function renderInventory() {
 async function loadInventoryFromServer() {
     const userId = getUserId();
     try {
-        const response = await fetch('/api/inventory?user_id=' + userId, { headers: apiHeaders() });
-        const data = await response.json();
+        const data = await apiFetch('/api/inventory?user_id=' + userId, { method: 'GET' });
         if (!data || data.status !== 'success' || !Array.isArray(data.inventory)) return;
 
         let inventory = [];
@@ -1226,12 +1314,20 @@ async function purchaseWithStars(itemId) {
 
     try {
         // 1. Запрашиваем invoice_link у бэкенда
-        const response = await fetch('/api/buy-stars', {
-            method: 'POST',
-            headers: apiHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ user_id: userId, amount: product.price })
-        });
-        const data = await response.json();
+        let data;
+        try {
+            data = await apiFetch('/api/buy-stars', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: userId, amount: product.price })
+            });
+        } catch (e) {
+            let msg = 'Сервер недоступен. Попробуйте позже.';
+            if (e && e.status === 401) msg = 'Ошибка авторизации. Откройте игру заново из Telegram.';
+            else if (e && e.message) msg = e.message;
+            openModalWindow("ОШИБКА", msg, "ЗАКРЫТЬ", "close");
+            return;
+        }
 
         if (data.status !== 'success' || !data.invoice_link) {
             openModalWindow("ОШИБКА", data.message || "Не удалось создать счёт для оплаты.", "ЗАКРЫТЬ", "close");
@@ -1275,12 +1371,20 @@ async function initiatePayment(amount) {
 
     try {
         // 1. Запрашиваем invoice_link у бэкенда
-        const response = await fetch('/api/buy-stars', {
-            method: 'POST',
-            headers: apiHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ user_id: userId, amount: amount })
-        });
-        const data = await response.json();
+        let data;
+        try {
+            data = await apiFetch('/api/buy-stars', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: userId, amount: amount })
+            });
+        } catch (e) {
+            let msg = 'Сервер недоступен. Попробуйте позже.';
+            if (e && e.status === 401) msg = 'Ошибка авторизации. Откройте игру заново из Telegram.';
+            else if (e && e.message) msg = e.message;
+            openModalWindow("ОШИБКА", msg, "ЗАКРЫТЬ", "close");
+            return;
+        }
 
         if (data.status !== 'success' || !data.invoice_link) {
             openModalWindow("ОШИБКА", data.message || "Не удалось создать счёт для оплаты.", "ЗАКРЫТЬ", "close");
