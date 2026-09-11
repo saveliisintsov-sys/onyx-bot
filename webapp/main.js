@@ -7,6 +7,11 @@ let isSubscribed = false;
 let freeSpinAvailable = localStorage.getItem('onyx_free_spin_available') !== 'false';
 let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 0;
 
+// Кэш-бюст для статики: iOS Telegram WebView агрессивно кэширует PNG и может
+// возвращать устаревшие/404-картинки. Меняйте это значение при обновлении
+// ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
+const ASSET_VERSION = '1.0.3';
+
 function updateSpinUI() {
     const spinBtn = document.getElementById('spin-btn');
     const spinTimer = document.getElementById('spin-timer');
@@ -20,7 +25,7 @@ function updateSpinUI() {
             <span>150</span>
             <div class="star-container" style="margin-left: 5px;">
                 <div class="star-pulse-ring"></div>
-                <img src="telegram_star.png" class="spin-star-icon" alt="Stars">
+                <img src="telegram_star.png?v=${ASSET_VERSION}" class="spin-star-icon" alt="Stars">
             </div>
         `;
         spinTimer.style.display = 'block';
@@ -241,13 +246,15 @@ function getImageUrl(iconPath) {
     // Получаем имя файла из IMAGE_MAP или берем переданное
     const fileName = IMAGE_MAP[iconPath] || iconPath;
     
-    // Если это внешняя ссылка или уже имеет слэш
-    if (fileName.startsWith('http') || fileName.startsWith('/')) {
+    // Внешние ссылки (photo_url и т.п.) не версионируем
+    if (fileName.startsWith('http')) {
         return fileName;
     }
     
-    // Добавляем слэш в начале, чтобы брать файл из webapp/public/
-    return '/' + fileName;
+    // Кэш-бюст: добавляем ?v=..., чтобы iOS WebView тянул свежий файл вместо
+    // закэшированного 404/устаревшей картинки: /foo.png -> /foo.png?v=1.0.3
+    const sep = fileName.indexOf('?') !== -1 ? '&' : '?';
+    return '/' + fileName + sep + 'v=' + ASSET_VERSION;
 }
 
 // ==========================================
@@ -1276,15 +1283,15 @@ function renderShop() {
             <div class="donate-buttons">
                 <button class="btn-donate" onclick="initiatePayment(100)">
                     <span>100 Stars</span>
-                    <img src="telegram_star.png" class="donate-star-icon" alt="Stars">
+                    <img src="telegram_star.png?v=${ASSET_VERSION}" class="donate-star-icon" alt="Stars">
                 </button>
                 <button class="btn-donate" onclick="initiatePayment(500)">
                     <span>500 Stars</span>
-                    <img src="telegram_star.png" class="donate-star-icon" alt="Stars">
+                    <img src="telegram_star.png?v=${ASSET_VERSION}" class="donate-star-icon" alt="Stars">
                 </button>
                 <button class="btn-donate" onclick="initiatePayment(1000)">
                     <span>1000 Stars</span>
-                    <img src="telegram_star.png" class="donate-star-icon" alt="Stars">
+                    <img src="telegram_star.png?v=${ASSET_VERSION}" class="donate-star-icon" alt="Stars">
                 </button>
             </div>
         </div>
@@ -1297,7 +1304,7 @@ function renderShop() {
             <div class="shop-item-desc">${product.description}</div>
             <button class="btn-shop-buy" onclick="purchaseWithStars('${product.id}')">
                 <span>Купить за ${product.price}</span>
-                <img src="telegram_star.png" class="shop-buy-star" alt="Stars">
+                <img src="telegram_star.png?v=${ASSET_VERSION}" class="shop-buy-star" alt="Stars">
             </button>
         </div>
     `).join('');
@@ -1440,7 +1447,7 @@ function updateProfileData() {
     let name = "Anonymous Collector";
     let username = "@onyx_collector";
     let userId = "ID: 12345678";
-    let avatarUrl = "onyx_mascot.png";
+    let avatarUrl = "onyx_mascot.png?v=" + ASSET_VERSION;
 
     try {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user) {
@@ -1462,7 +1469,7 @@ function updateProfileData() {
             if (user.photo_url) {
                 avatarUrl = user.photo_url;
             } else {
-                avatarUrl = "onyx_mascot.png";
+                avatarUrl = "onyx_mascot.png?v=" + ASSET_VERSION;
             }
         }
     } catch (e) {
