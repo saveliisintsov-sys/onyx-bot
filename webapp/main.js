@@ -12,6 +12,22 @@ let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 
 // ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
 const ASSET_VERSION = '1.0.5';
 
+// ==========================================
+// TELEGRAM MINI APP: Auto-expand to full-screen on launch
+// ==========================================
+try {
+    if (window.Telegram && window.Telegram.WebApp) {
+        // Expand to fill the full viewport (fallback for all TG versions)
+        window.Telegram.WebApp.expand();
+        // Request fullscreen mode (wrapped check for older TG clients)
+        if (window.Telegram?.WebApp?.requestFullscreen) {
+            window.Telegram.WebApp.requestFullscreen();
+        }
+    }
+} catch (e) {
+    /* Fullscreen API may not be available on all clients — silently ignore */
+}
+
 function updateSpinUI() {
     const spinBtn = document.getElementById('spin-btn');
     const spinTimer = document.getElementById('spin-timer');
