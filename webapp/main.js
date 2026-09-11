@@ -10,7 +10,7 @@ let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 
 // Кэш-бюст для статики: iOS Telegram WebView агрессивно кэширует PNG и может
 // возвращать устаревшие/404-картинки. Меняйте это значение при обновлении
 // ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
-const ASSET_VERSION = '1.0.4';
+const ASSET_VERSION = '1.0.5';
 
 function updateSpinUI() {
     const spinBtn = document.getElementById('spin-btn');
@@ -253,7 +253,7 @@ function getImageUrl(iconPath) {
     }
 
     // Кэш-бюст: единый HELPER добавляет root-relative слэш и ?v=...
-    // foo.png -> /foo.png?v=1.0.4, чтобы iOS WebView тянул свежий файл
+    // foo.png -> /foo.png?v=1.0.5, чтобы iOS WebView тянул свежий файл
     // вместо закэшированного 404/устаревшей картинки.
     const prefix = fileName.startsWith('/') ? '' : '/';
     const sep = fileName.indexOf('?') !== -1 ? '&' : '?';
