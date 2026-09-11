@@ -10,7 +10,7 @@ let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 
 // Кэш-бюст для статики: iOS Telegram WebView агрессивно кэширует PNG и может
 // возвращать устаревшие/404-картинки. Меняйте это значение при обновлении
 // ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
-const ASSET_VERSION = '1.0.3';
+const ASSET_VERSION = '1.0.4';
 
 function updateSpinUI() {
     const spinBtn = document.getElementById('spin-btn');
@@ -242,19 +242,22 @@ const IMAGE_MAP = {
 // Вспомогательная функция для получения прямого пути к картинке
 function getImageUrl(iconPath) {
     if (!iconPath) return '';
-    
-    // Получаем имя файла из IMAGE_MAP или берем переданное
+
+    // Фактическое имя PNG: виртуальные ключи (lucky_ticket.png, signet_ring_nft.png)
+    // маппятся на реальные файлы в IMAGE_MAP.
     const fileName = IMAGE_MAP[iconPath] || iconPath;
-    
-    // Внешние ссылки (photo_url и т.п.) не версионируем
-    if (fileName.startsWith('http')) {
+
+    // Любой абсолютный URL (http/https/data/blob/...) — отдаём как есть.
+    if (/^[a-z][a-z0-9+.-]*:/i.test(fileName)) {
         return fileName;
     }
-    
-    // Кэш-бюст: добавляем ?v=..., чтобы iOS WebView тянул свежий файл вместо
-    // закэшированного 404/устаревшей картинки: /foo.png -> /foo.png?v=1.0.3
+
+    // Кэш-бюст: единый HELPER добавляет root-relative слэш и ?v=...
+    // foo.png -> /foo.png?v=1.0.4, чтобы iOS WebView тянул свежий файл
+    // вместо закэшированного 404/устаревшей картинки.
+    const prefix = fileName.startsWith('/') ? '' : '/';
     const sep = fileName.indexOf('?') !== -1 ? '&' : '?';
-    return '/' + fileName + sep + 'v=' + ASSET_VERSION;
+    return prefix + fileName + sep + 'v=' + ASSET_VERSION;
 }
 
 // ==========================================
@@ -350,10 +353,10 @@ function loadResources() {
             return;
         }
         const img = new Image();
-        const imgUrl = (sector.iconPath.endsWith('.tgs') || sector.iconPath.endsWith('.json')) 
+        const rawUrl = (sector.iconPath.endsWith('.tgs') || sector.iconPath.endsWith('.json')) 
                        ? (sector.fallbackImage || sector.iconPath) 
                        : sector.iconPath;
-        img.src = imgUrl;
+        img.src = getImageUrl(rawUrl); // через единый кэш-бюст-хелпер
         img.onload = () => {
             loadedImagesCount++;
             checkAndStart();
@@ -406,7 +409,7 @@ function buildTrack() {
 
             // --- ДОБАВЛЯЕМ ОБЫЧНУЮ PNG КАРТИНКУ ВМЕСТО LOTTIE ---
             const img = document.createElement('img');
-            img.src = sector.iconPath; // Берет название из WHEEL_MODES
+            img.src = getImageUrl(sector.iconPath); // через единый кэш-бюст-хелпер
             img.style.width = '100px';  // Размер подарка в ленте
             img.style.height = '100px';
             img.style.objectFit = 'contain';
