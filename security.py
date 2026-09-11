@@ -14,11 +14,16 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote
 
 from fastapi import Depends, Header, HTTPException
+
+# Модульный логгер для аудита авторизации. НЕ печатаем полный initData
+# (это подписанный токен), только причину отказа — чтобы в логах не светилась подпись.
+logger = logging.getLogger("onyx.security")
 
 # Максимальный «возраст» initData в секундах.
 # Telegram официально рекомендует считать initData валидным до 24 часов.
@@ -40,6 +45,39 @@ def _secret_key(bot_token: str) -> bytes:
     ).digest()
 
 
+def _parse_init_data_variants(init_data: str):
+    """Парсит initData в список dict-вариантов (ключ -> значение).
+
+    Разные клиентские SDK Telegram по-разному URL-decodeют значения полей:
+      - parse_qsl (официальный Python-пример) превращает '+' в пробел;
+      - unquote (JS/PHP-стек, большинство клиентов) сохраняет литеральный '+'.
+
+    Если имя/username пользователя содержит '+' или иные спецсимволы, а клиент
+    передаёт его как есть (без проц-кодирования), готовый официальный разбор
+    искажает значение и подпись "не сходится" -> ложно-отрицательный
+    «Неверная подпись initData». Поэтому возвращаем ОБА способа разбора и
+    проверяем подпись на каждом, чтобы ЛЮБОЙ валидный initData прошёл проверку.
+    """
+    variants = []
+
+    # Вариант 1: официальный инференс Telegram (urllib.parse.parse_qsl).
+    data_plus = dict(parse_qsl(init_data, keep_blank_values=True))
+
+    # Вариант 2: ручной разбор с unquote — сохраняет '+' внутри значений и
+    # корректно обрабатывает вложенные '=' внутри JSON-значения user.
+    data_raw = {}
+    for chunk in init_data.split("&"):
+        if not chunk:
+            continue
+        key, _, value = chunk.partition("=")
+        data_raw[unquote(key)] = unquote(value)
+
+    for data in (data_plus, data_raw):
+        if data not in variants:
+            variants.append(data)
+    return variants
+
+
 def validate_init_data(init_data: str, bot_token: str,
                        max_age_seconds: int = INIT_DATA_MAX_AGE_SEC) -> dict:
     """Валидирует initData и возвращает распарсенные поля (словарь).
@@ -51,38 +89,51 @@ def validate_init_data(init_data: str, bot_token: str,
     if not init_data:
         raise ValueError("Отсутствует initData")
 
-    data = dict(parse_qsl(init_data, keep_blank_values=True))
-    received_hash = data.pop("hash", None)
-    if not received_hash:
+    variants = _parse_init_data_variants(init_data)
+
+    # Поле hash обязательно.
+    if not any("hash" in v for v in variants):
         raise ValueError("В initData отсутствует поле hash")
 
-    try:
-        auth_date = int(data.get("auth_date", "0"))
-    except (TypeError, ValueError):
-        raise ValueError("Некорректный auth_date в initData")
-    if auth_date <= 0:
-        raise ValueError("В initData отсутствует auth_date")
-
-    # Проверка срока действия
-    age_seconds = time.time() - auth_date
-    if age_seconds > max_age_seconds or age_seconds < -60:
-        raise ValueError("initData устарел или получен из будущего")
-
-    # data_check_string: пары отсортированы по ключу, разделены переносами строк
-    data_check_string = "\n".join(
-        f"{k}={v}" for k, v in sorted(data.items())
-    )
-
     secret_key = _secret_key(bot_token)
-    calc_hash = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
 
-    # Постоянно-временное сравнение подписей — защита от timing-атак
-    if not hmac.compare_digest(calc_hash, received_hash):
-        raise ValueError("Неверная подпись initData")
+    for data in variants:
+        received_hash = data.pop("hash", None)
+        if not received_hash:
+            continue  # этот способ разбора не содержит hash — пробуем следующий
 
-    return data
+        # data_check_string: пары отсортированы по ключу, разделены переносами строк
+        data_check_string = "\n".join(
+            f"{k}={v}" for k, v in sorted(data.items())
+        )
+
+        calc_hash = hmac.new(
+            secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+        # Постоянно-временное сравнение подписей — защита от timing-атак.
+        if not hmac.compare_digest(calc_hash, received_hash):
+            continue  # этот вариант не совпал — пробуем другой способ разбора
+
+        # Подпись валидна — теперь доверяем данным и проверяем срок действия.
+        try:
+            auth_date = int(data.get("auth_date", "0"))
+        except (TypeError, ValueError):
+            raise ValueError("Некорректный auth_date в initData")
+        if auth_date <= 0:
+            raise ValueError("В initData отсутствует auth_date")
+
+        age_seconds = time.time() - auth_date
+        if age_seconds > max_age_seconds or age_seconds < -60:
+            logger.warning(
+                "initData подпись валидна, но истёк срок действия (auth_date=%s)", auth_date
+            )
+            raise ValueError("initData устарел или получен из будущего")
+
+        return data
+
+    logger.error("Отказ аутентификации: ни один способ разбора initData не совпал по HMAC")
+    raise ValueError("Неверная подпись initData")
 
 
 def extract_user_id(data: dict) -> int:
@@ -93,11 +144,15 @@ def extract_user_id(data: dict) -> int:
     try:
         user = json.loads(user_raw)
     except (TypeError, json.JSONDecodeError):
+        logger.error("Отказ аутентификации: некорректный JSON в поле user initData")
         raise ValueError("Некорректный JSON в поле user")
     user_id = user.get("id")
-    if not user_id:
+    if user_id is None:
         raise ValueError("В поле user отсутствует id")
-    return int(user_id)
+    try:
+        return int(user_id)
+    except (TypeError, ValueError):
+        raise ValueError("Некорректный user id")
 
 
 def get_bot_token() -> str:
@@ -129,9 +184,11 @@ def get_current_user(
       кастомный заголовок X-Telegram-Init-Data, но передаёт Authorization.
     """
     init_data = x_telegram_init_data or ""
+    source = "header"
 
     # Fallback: берём initData из Authorization (tma/bearer или просто строка).
     if not init_data and authorization:
+        source = "authorization"
         if authorization.lower().startswith("tma "):
             init_data = authorization[4:].strip()
         elif authorization.lower().startswith("bearer "):
@@ -144,10 +201,15 @@ def get_current_user(
             status_code=401,
             detail="Отсутствует заголовок X-Telegram-Init-Data (или Authorization: tma ...)",
         )
+
     try:
         data = validate_init_data(init_data, bot_token)
-        return extract_user_id(data)
+        user_id = extract_user_id(data)
+        logger.info("Аутентификация успешна: user_id=%s (source=%s)", user_id, source)
+        return user_id
     except ValueError as exc:
+        # Не логируем сам initData (это подписанный токен), только причину.
+        logger.error("Аутентификация отклонена (source=%s): %s", source, exc)
         raise HTTPException(status_code=400, detail=str(exc))
     except HTTPException:
         raise

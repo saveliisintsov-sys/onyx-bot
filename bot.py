@@ -5,6 +5,8 @@
 """
 
 import asyncio
+import logging
+
 from aiogram import F, Router, types
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, WebAppInfo
@@ -13,6 +15,9 @@ from game_logic import process_donation
 
 router = Router()
 
+# Логируем ошибки регистрации, но НЕ «валим» бота из-за разовой проблемы с БД.
+logger = logging.getLogger("onyx.bot")
+
 # --- Вспомогательная функция для БД ---
 # Выносим синхронную работу с базой отдельно, чтобы не блокировать бота
 def get_or_create_user(user_id: int, username: str):
@@ -20,10 +25,18 @@ def get_or_create_user(user_id: int, username: str):
     try:
         user = db.query(User).filter_by(id=user_id).first()
         if not user:
+            # username может быть None (Telegram не выдаёт @username у новых аккаунтов) —
+            # колонка users.username объявлена как nullable=True, поэтому вставка безопасна.
             user = User(id=user_id, username=username)
             db.add(user)
             db.commit()
         return user
+    except Exception as e:
+        # Никакая ошибка БД не должна прекращать регистрацию/работу бота:
+        # логируем причину и возвращаем None (вызывающий код обработает).
+        db.rollback()
+        logger.error("get_or_create_user ERROR: user_id=%s: %s", user_id, e)
+        return None
     finally:
         db.close()
 # --------------------------------------
