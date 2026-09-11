@@ -162,7 +162,7 @@
     <!-- БЛОК 1 (Header) -->
             <div id="page-reactor" class="app-page active">
                 <!-- БЛОК 1 (Header) -->
-            <div class="reactor-dashboard" style="display: flex; justify-content: space-between; align-items: center; width: 100%;margin-top: 110px;">
+            <div class="reactor-dashboard" style="display: flex; justify-content: space-between; align-items: center; width: 100%;margin-top: 60px;">
                 <div class="balance-pill">
                     <span id="stars-value">0</span>
                     <img src="telegram_star.png?v=1.0.5" class="balance-star-icon" alt="stars" onerror="this.style.display='none'">
@@ -177,7 +177,28 @@
                 </button>
             </div>
                             
-                <!-- БЛОК 2 (Game Zone) - стили принудительно активированы -->
+                <!-- Live Recent Wins Ticker -->
+            <div class="live-wins-bar">
+                <span class="live-wins-label">🔴 LIVE</span>
+                <div class="live-wins-ticker">
+                    <div class="live-wins-ticker-inner">
+                        <span class="live-wins-item"><span class="win-emoji">🎁</span> Игрок_7777 выиграл <span class="win-stars">+50 Stars</span></span>
+                        <span class="live-wins-separator">•</span>
+                        <span class="live-wins-item"><span class="win-emoji">⭐</span> Игрок_42 выиграл <span class="win-stars">+25 Stars</span></span>
+                        <span class="live-wins-separator">•</span>
+                        <span class="live-wins-item"><span class="win-emoji">🎫</span> Игрок_99 выиграл Lucky Ticket</span>
+                        <span class="live-wins-separator">•</span>
+                        <span class="live-wins-item"><span class="win-emoji">💍</span> Игрок_13 выиграл Snake Box NFT</span>
+                        <span class="live-wins-separator">•</span>
+                        <span class="live-wins-item"><span class="win-emoji">👾</span> Игрок_88 выиграл Tama Gadget NFT</span>
+                        <span class="live-wins-separator">•</span>
+                        <span class="live-wins-item"><span class="win-emoji">⭐</span> Игрок_55 выиграл <span class="win-stars">+5 Stars</span></span>
+                        <span class="live-wins-separator">•</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- БЛОК 2 (Game Zone) - стили принудительно активированы -->
             <div class="reactor-space roulette-v2" style="display: flex !important; visibility: visible !important; flex-grow: 1; align-items: center; justify-content: center; width: 100%; overflow: hidden;">
                 <div class="roulette-mask" style="display: block !important; visibility: visible !important; width: 100%; overflow: hidden; position: relative;">
                     <div id="roulette-track" class="roulette-track"></div>
