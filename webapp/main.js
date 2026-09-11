@@ -229,9 +229,9 @@ const IMAGE_MAP = {
     'snoop_cigar_nft.png': 'snoop_cigar_nft.png',
     'evil_eye_nft.png': 'evil_eye_nft.png',
     'diamond_ring_nft.png': 'diamond_ring_nft.png',
-    'signet_ring_nft.png': 'signet_ring_nft.png',
+    'signet_ring_nft.png': 'diamond_ring_nft.png',
     'telegram_star.png': 'telegram_star.png',
-    'lucky_ticket.png': 'lucky_ticket.png'
+    'lucky_ticket.png': 'telegram_star.png'
 };
 
 // Вспомогательная функция для получения прямого пути к картинке

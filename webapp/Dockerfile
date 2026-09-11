@@ -12,7 +12,7 @@ COPY public/ /usr/share/nginx/html/public/
 
 # Публичные изображения доступны и в корне (для прямых <img src="*.png">).
 COPY public/telegram_star.png /usr/share/nginx/html/
-COPY public/Inventory.png /usr/share/nginx/html/inventory.png
+COPY public/inventory.png /usr/share/nginx/html/inventory.png
 COPY public/candycane_nft.png public/diamond_ring_nft.png public/evil_eye_nft.png public/snake_box_nft.png public/snoop_cigar_nft.png public/tama_gadget_nft.png public/valentine_box_nft.png /usr/share/nginx/html/
 
 EXPOSE 80
