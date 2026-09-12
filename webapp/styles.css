@@ -23,8 +23,8 @@ body {
     max-width: 420px;
     height: 100vh;
     display: flex;
-    flex-direction: column;
-    padding: 30px 16px 125px 16px;
+            flex-direction: column;
+    padding: max(env(safe-area-inset-top, 0px), var(--tg-content-safe-area-inset-top, 60px)) 16px 125px 16px;
     position: relative;
 }
 
@@ -65,6 +65,8 @@ body {
 .app-page { display: none; flex-direction: column; height: 100%; justify-content: center; will-change: transform, opacity; }
 .app-page.active { 
     display: flex; 
+    justify-content: flex-start;
+    box-sizing: border-box;
     animation: pageFadeIn 0.3s cubic-bezier(0.25, 1, 0.5, 1) forwards;
 }
 
@@ -74,6 +76,13 @@ body {
 }
 .page-title-block { text-align: center; margin-bottom: 20px; }
 .page-title-block h2 { font-family: 'Syncopate', sans-serif; font-size: 14px; letter-spacing: 5px; font-weight: 900; color: rgba(255, 255, 255, 0.6); }
+
+/* Telegram Fullscreen Safe Area — page-specific top offsets */
+#page-reactor .reactor-dashboard { margin-top: 5px !important; }
+#page-shop .page-title-block,
+#page-tasks .page-title-block,
+#page-profile .page-title-block { margin-top: 10px; }
+#home-page-container { padding-top: 16px; }
 
 /* МОНОЛИТ РЕАКТОРА */
 .reactor-monolith {
