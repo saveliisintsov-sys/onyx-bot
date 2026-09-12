@@ -235,6 +235,12 @@ def handle_free_spin(user_id: int):
         reward = float(random.randint(FREE_SPIN_MIN_STARS, FREE_SPIN_MAX_STARS))
         user.balance += reward
         user.last_free_spin_at = now
+        # Сброс флага напоминания: пользователь уже использовал спин,
+        # следующее напоминание сработает только после следующего 24h-окна.
+        try:
+            user.free_spin_reminder_sent = 0
+        except Exception:
+            pass  # колонка может отсутствовать в очень старых БД — игнорируем
         db.commit()
 
         return {
