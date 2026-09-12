@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 # НЕ копируем .env в образ: секреты передаются только через переменные окружения
 # (docker-compose environment / секрет-менеджер), чтобы не утекали в слои Docker-образа.
-COPY main.py bot.py database.py game_logic.py config_reader.py security.py ./
+COPY main.py bot.py database.py game_logic.py config_reader.py security.py broadcast_engine.py ./
 
 # Expose the FastAPI port
 EXPOSE 8000

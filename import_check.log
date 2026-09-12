@@ -1,0 +1,10 @@
+﻿python :   File "<string>", line 1
+строка:1 знак:61
++ ... \onyx-bot'; python -c 'import main; print("main.py imports OK")' 2>&1 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (  File "<string>", line 1:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    import main; print(main.py
+                      ^
+SyntaxError: '(' was never closed
