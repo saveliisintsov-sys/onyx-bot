@@ -78,7 +78,7 @@ body {
 .page-title-block h2 { font-family: 'Syncopate', sans-serif; font-size: 14px; letter-spacing: 5px; font-weight: 900; color: rgba(255, 255, 255, 0.6); }
 
 /* Telegram Fullscreen Safe Area — page-specific top offsets */
-#page-reactor .reactor-dashboard { margin-top: 10px !important; }
+#page-reactor .reactor-dashboard { margin-top: calc(env(safe-area-inset-top, 0px) + 45px) !important; }
 #page-shop .page-title-block,
 #page-tasks .page-title-block,
 #page-profile .page-title-block { margin-top: 20px; }
