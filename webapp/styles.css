@@ -276,7 +276,7 @@ body {
 
 /* КАРТОЧКИ И МАРКЕТ */
 .premium-card {
-    transform: translateZ(0); border: 0.5px solid rgba(255, 255, 255, 0.06); border-radius: 22px; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
+    transform: translateZ(0); border: 0.5px solid rgba(255, 255, 255, 0.06); border-radius: 36px; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
 .dashboard-grid { display: flex; flex-direction: column; gap: 12px; }
 .card-label { display: block; font-size: 11px; color: rgba(255,255,255,0.3); text-transform: uppercase; font-weight: 800; letter-spacing: 0.5px; }
 .card-value { display: block; font-size: 22px; font-weight: 900; margin-top: 3px; }
@@ -625,8 +625,8 @@ body {
     width: 100%;
     height: 100%;
     gap: 4px;
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(px);
+    -webkit-backdrop-filter: blur(px);
 }
 #page-reactor.premium-mode .reactor-monolith {
     background: radial-gradient(circle at center, #1a1a1a 0%, #000000 100%);
@@ -1193,7 +1193,7 @@ body {
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 16px;
+    border-radius: 26px;
     padding: 12px 8px;
     display: flex;
     flex-direction: column;
@@ -1253,7 +1253,7 @@ body {
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 16px;
+    border-radius: 36px;
     padding: 14px 16px;
     color: #ffffff;
     cursor: pointer;
