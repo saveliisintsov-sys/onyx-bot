@@ -886,7 +886,7 @@ body {
 @media (max-width: 480px) {
     .live-wins-bar {
         max-width: 95vw;
-        margin: 5px auto 10px;
+        margin: 15px auto 10px;
         padding: 5px 12px;
     }
 
