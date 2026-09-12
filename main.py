@@ -5,7 +5,7 @@ import logging
 import os
 import time
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -26,6 +26,8 @@ from game_logic import (
 from database import SessionLocal, User, get_db, init_db
 # Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
 from security import get_current_user
+# Broadcast engine: ежечасные напоминания free spin + рассылка промо
+from broadcast_engine import broadcast_promo, start_scheduler
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -237,7 +239,47 @@ async def buy_stars(req: BuyStarsRequest, current_user_id: int = Depends(get_cur
     return {"status": "success", "invoice_link": invoice_link}
 
 
-# 5. Запуск бота при старте FastAPI
+# --- BROADCAST / ПРОМО рассылка (админ-only) ---
+# Защита: секретный ключ BROADCAST_SECRET в заголовке X-Broadcast-Secret.
+# Не зависит от initData — этим эндпоинтом управляет админ извне, а не игрок.
+
+
+class BroadcastRequest(BaseModel):
+    photo_url: str
+    caption_template: str
+    # Фронтенд может слать user_id, но сервер его игнорирует (extra="ignore").
+    model_config = ConfigDict(extra="ignore")
+
+
+@app.post("/api/broadcast")
+async def api_broadcast(
+    req: BroadcastRequest,
+    x_broadcast_secret: str | None = Header(None, alias="X-Broadcast-Secret"),
+):
+    """
+    Рассылает промо-фото+подпись со вставкой {username} всем пользователям.
+
+    Защита: обязательный заголовок X-Broadcast-Secret, совпадающий с
+    BROADCAST_SECRET из .env (если задан). Без него — 403.
+
+    Возвращает статистику: { sent, blocked, errors, total }.
+    """
+    broadcast_secret = os.getenv("BROADCAST_SECRET", "")
+    if broadcast_secret and x_broadcast_secret != broadcast_secret:
+        raise HTTPException(status_code=403, detail="Неверный broadcast secret")
+
+    try:
+        stats = await broadcast_promo(bot, req.photo_url, req.caption_template)
+        return {"status": "success", "stats": stats}
+    except Exception as e:
+        print(f"[BROADCAST API ERROR] {e}")
+        return {"status": "error", "message": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# 5. Запуск бота + APScheduler при старте FastAPI
+# ---------------------------------------------------------------------------
+
 @app.on_event("startup")
 async def on_startup():
     logging.basicConfig(level=logging.INFO)
@@ -245,4 +287,7 @@ async def on_startup():
     # (помимо инициализации при импорте database.py).
     await asyncio.to_thread(init_db)
     print("🤖 Бот и API успешно запущены в едином процессе!")
+    # Запускаем ежечасный APScheduler (напоминания free spin)
+    start_scheduler(bot)
+    # Запускаем бота в отдельной задаче (не блокирует event loop FastAPI)
     asyncio.create_task(dp.start_polling(bot))
