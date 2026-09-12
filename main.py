@@ -140,7 +140,8 @@ async def health():
 # --- Эндпоинт пользователя: единая точка правды по балансу Stars ---
 def _get_user_record(user_id: int):
     """Синхронно читает (или создает) пользователя и возвращает его данные.
-    Пользователь, созданный впервые, ВСЕГДА получает баланс строго 0."""
+    Пользователь, созданный впервые, ВСЕГДА получает баланс строго 0.
+    При каждом обращении обновляется счётчик ежедневного streaks."""
     db = SessionLocal()
     try:
         user = db.query(User).filter_by(id=user_id).first()
@@ -149,10 +150,16 @@ def _get_user_record(user_id: int):
             db.add(user)
             db.commit()
             db.refresh(user)
+
+        # Обновляем ежедневный streaks при каждом обращении к профилю.
+        from game_logic import update_daily_streak
+        streak = update_daily_streak(user, db)
+
         return {
             "id": user.id,
             "username": user.username,
             "balance": round(float(user.balance or 0.0), 2),
+            "streak_days": streak,
         }
     finally:
         db.close()

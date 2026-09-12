@@ -15,9 +15,9 @@ API всегда возвращает точное количество: { statu
 """
 
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from database import JackpotPool, SessionLocal, User, UserInventoryItem
+from database import JackpotPool, Session, SessionLocal, User, UserInventoryItem
 
 
 def _log(msg):
@@ -241,6 +241,10 @@ def handle_free_spin(user_id: int):
             user.free_spin_reminder_sent = 0
         except Exception:
             pass  # колонка может отсутствовать в очень старых БД — игнорируем
+
+        # Обновляем ежедневный streaks (вызывается один раз за сессию).
+        update_daily_streak(user, db)
+
         db.commit()
 
         return {
@@ -416,3 +420,46 @@ def get_user_inventory(user_id: int):
         return []
     finally:
         db.close()
+
+
+# ============================================================
+# DAILY STREAKS
+# ============================================================
+
+def update_daily_streak(user: User, db: Session) -> int:
+    """Обновляет счётчик ежедневного streaks при логине или получении free spin.
+
+    Правила:
+      - Если last_streak_date == сегодня: ничего не делаем (день уже учтён).
+      - Если last_streak_date == вчера: streak_days += 1, обновляем дату.
+      - Иначе (день пропущен или первый вход): streak_days = 1, обновляем дату.
+
+    Возвращает актуальное значение streak_days после обновления.
+    """
+    today = date.today()
+    last_date = user.last_streak_date
+
+    if last_date is not None:
+        # SQLAlchemy хранит date-колонки как datetime.date (если тип DATE) —
+        # сравниваем напрямую. Если же SQLite хранит как текст, last_date
+        # может быть str; в этом случае приводим к date.
+        if isinstance(last_date, str):
+            try:
+                last_date = datetime.date.fromisoformat(last_date)
+            except ValueError:
+                last_date = None
+
+    if last_date == today:
+        # Уже учтён сегодня — ничего не меняем.
+        return user.streak_days
+
+    if last_date == today - timedelta(days=1):
+        # Вчера был активен — продолжаем streaks.
+        user.streak_days += 1
+    else:
+        # День пропущен (или первый вход) — сбрасываем на 1.
+        user.streak_days = 1
+
+    user.last_streak_date = today
+    db.commit()
+    return user.streak_days

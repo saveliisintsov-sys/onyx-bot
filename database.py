@@ -11,6 +11,7 @@ import os
 from sqlalchemy import (
     BigInteger,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -21,7 +22,7 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
 Base = declarative_base()
 
@@ -35,6 +36,9 @@ class User(Base):
     invite_count = Column(Integer, default=0)  # Счетчик рефералов
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
+    # --- Daily Streaks ---
+    streak_days = Column(Integer, default=0)  # Количество подряд идущих дней активности
+    last_streak_date = Column(Date, nullable=True)  # Дата последнего учёта дня streaks (без времени)
 
 
 class JackpotPool(Base):
@@ -202,6 +206,26 @@ def _migrate_existing_tables():
                     )
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.created_at')
+
+            # --- Daily Streaks ---
+            date_col_type = "DATE" if engine.dialect.name == "postgresql" else "TEXT"
+            if 'streak_days' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(
+                        text("ALTER TABLE users ADD COLUMN streak_days INTEGER DEFAULT 0")
+                    )
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.streak_days')
+
+            if 'last_streak_date' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE users ADD COLUMN last_streak_date {date_col_type}"
+                        )
+                    )
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.last_streak_date')
 
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():
