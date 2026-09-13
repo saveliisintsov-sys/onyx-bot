@@ -1,0 +1,116 @@
+// ============================================================
+// REFERRAL ENGINE — data loading & milestones
+// ============================================================
+function showReferralBlock() {
+    const block = document.getElementById('referral-block');
+    if (block) block.style.display = 'block';
+}
+
+async function loadReferralData() {
+    try {
+        // 1. Fetch user profile (includes invite_count + claimed milestones)
+        const profileRes = await apiFetch('/api/user/me');
+        if (!profileRes.ok) throw new Error('Failed to load profile');
+        const profileData = await profileRes.json();
+
+        if (profileData && profileData.user) {
+            const u = profileData.user;
+            currentInviteCount = u.invite_count || 0;
+            currentReferralMilestonesClaimed = u.referral_milestones_claimed || [];
+
+            const countEl = document.getElementById('referral-count');
+            if (countEl) countEl.textContent = currentInviteCount;
+
+            // Update legacy task card title too
+            const taskTitle = document.getElementById('task-ref-title');
+            if (taskTitle) taskTitle.innerText = 'Пригласи друга (' + currentInviteCount + ')';
+
+            // 2. Fetch invite link
+            const linkRes = await apiFetch('/api/referral/link');
+            if (linkRes.ok) {
+                const linkData = await linkRes.json();
+                currentReferralInviteLink = linkData.invite_link || '';
+                const linkInput = document.getElementById('referral-link-input');
+                if (linkInput) linkInput.value = currentReferralInviteLink;
+            }
+
+            renderMilestones();
+            showReferralBlock();
+        }
+    } catch (err) {
+        console.error('[Referral] loadReferralData error:', err);
+    }
+}
+
+function renderMilestones() {
+    const listEl = document.getElementById('milestones-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    for (let i = 0; i < REFERRAL_MILESTONES.length; i++) {
+        const milestone = REFERRAL_MILESTONES[i];
+        const isClaimed = currentReferralMilestonesClaimed.indexOf(milestone.id) !== -1;
+        const isUnlocked = currentInviteCount >= milestone.requiredInvites;
+        const isLocked = !isUnlocked && !isClaimed;
+
+        const item = document.createElement('div');
+        item.className = 'milestone-item' +
+            (isClaimed ? ' claimed' : '') +
+            (isLocked ? ' locked' : '');
+
+        let info = '<div class="milestone-info">' +
+            '<span class="milestone-icon">' + milestone.icon + '</span>' +
+            '<span class="milestone-label">' + milestone.label + '</span>';
+        if (isClaimed) {
+            info += '<span class="milestone-badge">получено</span>';
+        } else if (isUnlocked) {
+            info += '<span class="milestone-reward">+' + milestone.starsReward + ' ⭐</span>';
+        }
+        info += '</div>';
+
+        const btnText = isClaimed ? '✓ Получено' : (isLocked ? '🔒' : 'Забрать');
+        const btnDisabled = (isClaimed || isLocked) ? 'disabled' : '';
+
+        item.innerHTML = info +
+            '<button class="btn-claim-milestone" data-milestone-id="' + milestone.id + '" ' + btnDisabled + '>' + btnText + '</button>';
+
+        listEl.appendChild(item);
+    }
+
+    // Attach claim handlers
+    const buttons = listEl.querySelectorAll('.btn-claim-milestone:not([disabled])');
+    for (let b = 0; b < buttons.length; b++) {
+        (function(btn) {
+            btn.addEventListener('click', function() {
+                const milestoneId = parseInt(btn.getAttribute('data-milestone-id'), 10);
+                claimMilestone(milestoneId, btn);
+            });
+        })(buttons[b]);
+    }
+}
+
+async function claimMilestone(milestoneId, buttonEl) {
+    if (!buttonEl) return;
+    buttonEl.disabled = true;
+    buttonEl.textContent = '⏳';
+
+    try {
+        const res = await apiFetch('/api/referral/claim/' + milestoneId, { method: 'POST' });
+        const data = await res.json();
+
+        if (data && data.status === 'success' && data.success) {
+            if (currentReferralMilestonesClaimed.indexOf(milestoneId) === -1) {
+                currentReferralMilestonesClaimed.push(milestoneId);
+            }
+            renderMilestones();
+            showToast('🎉 Вы получили ' + (data.stars_earned || 0) + '⭐ за этот мильстоун!');
+        } else {
+            showToast('❌ Не удалось забрать бонус. Попробуйте позже.');
+            if (buttonEl) { buttonEl.disabled = false; buttonEl.textContent = 'Забрать'; }
+        }
+    } catch (err) {
+        console.error('[Referral] claim error:', err);
+        showToast('❌ Ошибка сети. Проверьте соединение.');
+        if (buttonEl) { buttonEl.disabled = false; buttonEl.textContent = 'Забрать'; }
+    }
+}

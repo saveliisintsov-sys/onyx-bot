@@ -160,12 +160,18 @@ def _get_user_record(user_id: int):
             "username": user.username,
             "balance": round(float(user.balance or 0.0), 2),
             "streak_days": streak,
+            "last_streak_date": str(user.last_streak_date or ""),
+            "invite_count": int(user.invite_count or 0),
+            "referral_milestones_claimed": user.referral_milestones_claimed or [],
+            "onboarding_completed": bool(user.onboarding_completed),
         }
     finally:
         db.close()
 
 
 @app.get("/api/user")
+@app.get("/user/me")  # Алиас без префикса
+@app.get("/api/user/me")
 @app.get("/user")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
 async def get_user(current_user_id: int = Depends(get_current_user)):
     """Возвращает объект юзера из БД, включая его актуальный balance (Stars).
@@ -176,6 +182,84 @@ async def get_user(current_user_id: int = Depends(get_current_user)):
     except Exception as e:
         print(f"[USER API ERROR] {e}")
         return {"status": "error", "message": "Ошибка получения пользователя"}
+
+
+@app.get("/api/referral/link")
+@app.get("/referral/link")
+async def get_referral_link(current_user_id: int = Depends(get_current_user)):
+    """Возвращает реферальную ссылку текущего пользователя."""
+    try:
+        from database import SessionLocal, User
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=current_user_id).first()
+            if not user:
+                user = User(id=current_user_id, username=None)
+                db.add(user)
+                db.commit()
+                db.refresh(user)
+            bot_username = os.getenv("BOT_USERNAME", "onyx_game_bot")
+            invite_link = f"https://t.me/{bot_username}?start=ref_{current_user_id}"
+            return {"status": "success", "invite_link": invite_link}
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[REFERRAL LINK ERROR] {e}")
+        return {"status": "error", "message": "Ошибка получения ссылки"}
+
+
+@app.post("/api/referral/claim/{milestone_id:int}")
+@app.post("/referral/claim/{milestone_id:int}")
+async def claim_referral_milestone(milestone_id: int, current_user_id: int = Depends(get_current_user)):
+    """Забирает Stars-бонус за мильстоун приглашений."""
+    try:
+        from database import SessionLocal, User
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=current_user_id).first()
+            if not user:
+                user = User(id=current_user_id, username=None, balance=0.0)
+                db.add(user)
+                db.commit()
+                db.refresh(user)
+
+            invite_count = int(user.invite_count or 0)
+            claimed = user.referral_milestones_claimed or []
+            if not isinstance(claimed, list):
+                claimed = list(claimed) if claimed else []
+
+            MILESTONES = [
+                (1, 50),
+                (3, 150),
+                (5, 300),
+                (10, 500),
+                (25, 1000),
+                (50, 2000),
+            ]
+
+            if invite_count < milestone_id:
+                return {"status": "error", "message": "Сначала пригласите больше друзей", "current_invites": invite_count}
+
+            if milestone_id in claimed:
+                return {"status": "error", "message": "Этот мильстоун уже получен", "current_invites": invite_count}
+
+            stars_earned = next((stars for m, stars in MILESTONES if m == milestone_id), 0)
+            if stars_earned == 0:
+                return {"status": "error", "message": "Неизвестный мильстоун", "current_invites": invite_count}
+
+            user.balance = float(user.balance or 0.0) + stars_earned
+            claimed.append(milestone_id)
+            user.referral_milestones_claimed = claimed
+            db.commit()
+
+            print(f"[REFERRAL CLAIM] user {current_user_id}: +{stars_earned} stars за {milestone_id} приглашений")
+            return {"status": "success", "success": True, "stars_earned": stars_earned, "current_invites": invite_count, "new_balance": round(float(user.balance), 2)}
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[REFERRAL CLAIM ERROR] {e}")
+        return {"status": "error", "message": "Ошибка забора бонуса"}
+
 
 
 @app.post("/api/spin/free")

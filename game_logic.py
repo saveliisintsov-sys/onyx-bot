@@ -445,17 +445,17 @@ def update_daily_streak(user: User, db: Session) -> int:
         # может быть str; в этом случае приводим к date.
         if isinstance(last_date, str):
             try:
-                last_date = datetime.date.fromisoformat(last_date)
+                last_date = date.fromisoformat(last_date)
             except ValueError:
                 last_date = None
 
     if last_date == today:
         # Уже учтён сегодня — ничего не меняем.
-        return user.streak_days
+        return int(user.streak_days or 0)
 
     if last_date == today - timedelta(days=1):
         # Вчера был активен — продолжаем streaks.
-        user.streak_days += 1
+        user.streak_days = int(user.streak_days or 0) + 1
     else:
         # День пропущен (или первый вход) — сбрасываем на 1.
         user.streak_days = 1

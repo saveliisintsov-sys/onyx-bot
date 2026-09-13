@@ -1,0 +1,97 @@
+// ============================================================
+// REFERRAL ENGINE — invite link actions (copy / share)
+// ============================================================
+async function copyReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    let link = currentReferralInviteLink || (input && input.value) || '';
+    if (!link) {
+        showToast('Ссылка пока недоступна');
+        return;
+    }
+
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(link);
+            showToast('✅ Ссылка скопирована в буфер обмена');
+        } else {
+            if (input) { input.select(); }
+            if (document.execCommand) { document.execCommand('copy'); }
+            showToast('✅ Ссылка скопирована');
+        }
+    } catch (err) {
+        showToast('❌ Не удалось скопировать');
+    }
+}
+
+function selectReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    if (input) input.select();
+}
+
+async function shareReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    let link = currentReferralInviteLink || (input && input.value) || '';
+    if (!link) {
+        showToast('Ссылка пока недоступна');
+        return;
+    }
+
+    // Try Telegram native share first
+    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openLink) {
+        try {
+            window.Telegram.WebApp.openLink(link);
+            return;
+        } catch (e) { /* fall through */ }
+    }
+
+    // Fallback: Web Share API
+    if (navigator.share) {
+        try {
+            await navigator.share({
+                title: 'Пригласи друга в Onyx',
+                text: 'Давай поиграем вместе!',
+                url: link,
+            });
+        } catch (e) {
+            showToast('Ссылка: ' + link);
+        }
+    } else {
+        showToast('Ссылка: ' + link);
+    }
+}
+
+// ============================================================
+// INIT — load profiles, streaks & referral engine on startup
+// ============================================================
+async function loadUserProfileAndFeatures() {
+    try {
+        const res = await apiFetch('/api/user/me');
+        if (!res.ok) throw new Error('Failed to load user');
+        const data = await res.json();
+
+        const user = data && data.user;
+        if (!user) return;
+
+        // ---- Streaks ----
+        currentStreakDays = user.streak_days || 0;
+        showStreakBadge(currentStreakDays);
+        setupStreakBadgeTap();
+
+        // ---- Referrals ----
+        currentInviteCount = user.invite_count || 0;
+        currentReferralMilestonesClaimed = user.referral_milestones_claimed || [];
+        currentReferralInviteLink = '';
+
+        await loadReferralData();
+    } catch (err) {
+        console.error('[Init] loadUserProfileAndFeatures error:', err);
+    }
+}
+
+// Expose to window for inline onclick handlers
+window.showStreakBadge = showStreakBadge;
+window.loadUserProfileAndFeatures = loadUserProfileAndFeatures;
+window.copyReferralLink = copyReferralLink;
+window.selectReferralLink = selectReferralLink;
+window.shareReferralLink = shareReferralLink;
+window.claimMilestone = claimMilestone;

@@ -12,6 +12,23 @@ let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 
 // ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
 const ASSET_VERSION = '1.0.5';
 
+
+// ============================================================
+// DAILY STREAK + REFERRAL ENGINE — state & milestones
+// ============================================================
+let currentStreakDays = 0;
+let currentInviteCount = 0;
+let currentReferralInviteLink = "";
+let currentReferralMilestonesClaimed = [];
+
+const REFERRAL_MILESTONES = [
+    { id: 1,  requiredInvites: 1,  starsReward: 50,  icon: "🥉", label: "1 друг" },
+    { id: 3,  requiredInvites: 3,  starsReward: 150, icon: "🥈", label: "3 друга" },
+    { id: 5,  requiredInvites: 5,  starsReward: 300, icon: "🥇", label: "5 друзей" },
+    { id: 10, requiredInvites: 10, starsReward: 500, icon: "👑", label: "10 друзей" },
+    { id: 25, requiredInvites: 25, starsReward: 1000, icon: "💎", label: "25 друзей" },
+    { id: 50, requiredInvites: 50, starsReward: 2000, icon: "🌟", label: "50 друзей" },
+];
 // ==========================================
 // TELEGRAM MINI APP: Auto-expand to full-screen on launch
 // ==========================================
@@ -1605,8 +1622,16 @@ loadInventoryFromServer(); // Запрашиваем /api/inventory и мерж�
 // Инициализация при загрузке скрипта
 if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initReferrals);
+    document.addEventListener("DOMContentLoaded", function () {
+        if (typeof loadUserProfileAndFeatures === "function") {
+            loadUserProfileAndFeatures().catch(function (e) { console.error("[Init] loadUserProfileAndFeatures failed:", e); });
+        }
+    });
 } else {
     initReferrals();
+    if (typeof loadUserProfileAndFeatures === "function") {
+        loadUserProfileAndFeatures().catch(function (e) { console.error("[Init] loadUserProfileAndFeatures failed:", e); });
+    }
 }
 
 function initReferrals() {
@@ -1714,6 +1739,284 @@ function handleReferralAction() {
     }
 }
 
+
+// ============================================================
+// DAILY STREAKS + REFERRAL ENGINE (added integration)
+// ============================================================
+// ============================================================
+// DAILY STREAKS — UI logic
+// ============================================================
+function showStreakBadge(days) {
+    const badge = document.getElementById('streak-badge');
+    const countEl = document.getElementById('streak-count');
+    if (!badge) return;
+    if (days > 0) {
+        badge.style.display = 'inline-flex';
+        if (countEl) countEl.textContent = days;
+    } else {
+        badge.style.display = 'none';
+    }
+}
+
+function showToast(message, durationMs) {
+    durationMs = durationMs || 2500;
+    const existing = document.getElementById('toast-notification');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.id = 'toast-notification';
+    toast.textContent = message;
+    Object.assign(toast.style, {
+        position: 'fixed',
+        bottom: '80px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        background: 'rgba(0,0,0,0.85)',
+        color: '#fff',
+        padding: '10px 18px',
+        borderRadius: '12px',
+        fontSize: '14px',
+        zIndex: '9999',
+        textAlign: 'center',
+        maxWidth: '90%',
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: 'blur(8px)',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+    });
+    document.body.appendChild(toast);
+
+    setTimeout(function() {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.3s';
+        setTimeout(function() { toast.remove(); }, 300);
+    }, durationMs);
+}
+
+function setupStreakBadgeTap() {
+    const badge = document.getElementById('streak-badge');
+    if (!badge) return;
+    badge.addEventListener('click', function() {
+        const msg = currentStreakDays > 0
+            ? '🔥 Ваш streak: ' + currentStreakDays + ' дней подряд! Продолжайте играть ежедневно, чтобы удерживать streak.'
+            : '🔥 Начните играть сегодня — и ваш streak начнёт расти!';
+        showToast(msg, 3000);
+    });
+}
+
+// ============================================================
+// REFERRAL ENGINE — data loading & milestones
+// ============================================================
+function showReferralBlock() {
+    const block = document.getElementById('referral-block');
+    if (block) block.style.display = 'block';
+}
+
+async function loadReferralData() {
+    try {
+        // 1. Fetch user profile (includes invite_count + claimed milestones)
+        const profileRes = await apiFetch('/api/user/me');
+        if (!profileRes.ok) throw new Error('Failed to load profile');
+        const profileData = await profileRes.json();
+
+        if (profileData && profileData.user) {
+            const u = profileData.user;
+            currentInviteCount = u.invite_count || 0;
+            currentReferralMilestonesClaimed = u.referral_milestones_claimed || [];
+
+            const countEl = document.getElementById('referral-count');
+            if (countEl) countEl.textContent = currentInviteCount;
+
+            // Update legacy task card title too
+            const taskTitle = document.getElementById('task-ref-title');
+            if (taskTitle) taskTitle.innerText = 'Пригласи друга (' + currentInviteCount + ')';
+
+            // 2. Fetch invite link
+            const linkRes = await apiFetch('/api/referral/link');
+            if (linkRes.ok) {
+                const linkData = await linkRes.json();
+                currentReferralInviteLink = linkData.invite_link || '';
+                const linkInput = document.getElementById('referral-link-input');
+                if (linkInput) linkInput.value = currentReferralInviteLink;
+            }
+
+            renderMilestones();
+            showReferralBlock();
+        }
+    } catch (err) {
+        console.error('[Referral] loadReferralData error:', err);
+    }
+}
+
+function renderMilestones() {
+    const listEl = document.getElementById('milestones-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    for (let i = 0; i < REFERRAL_MILESTONES.length; i++) {
+        const milestone = REFERRAL_MILESTONES[i];
+        const isClaimed = currentReferralMilestonesClaimed.indexOf(milestone.id) !== -1;
+        const isUnlocked = currentInviteCount >= milestone.requiredInvites;
+        const isLocked = !isUnlocked && !isClaimed;
+
+        const item = document.createElement('div');
+        item.className = 'milestone-item' +
+            (isClaimed ? ' claimed' : '') +
+            (isLocked ? ' locked' : '');
+
+        let info = '<div class="milestone-info">' +
+            '<span class="milestone-icon">' + milestone.icon + '</span>' +
+            '<span class="milestone-label">' + milestone.label + '</span>';
+        if (isClaimed) {
+            info += '<span class="milestone-badge">получено</span>';
+        } else if (isUnlocked) {
+            info += '<span class="milestone-reward">+' + milestone.starsReward + ' ⭐</span>';
+        }
+        info += '</div>';
+
+        const btnText = isClaimed ? '✓ Получено' : (isLocked ? '🔒' : 'Забрать');
+        const btnDisabled = (isClaimed || isLocked) ? 'disabled' : '';
+
+        item.innerHTML = info +
+            '<button class="btn-claim-milestone" data-milestone-id="' + milestone.id + '" ' + btnDisabled + '>' + btnText + '</button>';
+
+        listEl.appendChild(item);
+    }
+
+    // Attach claim handlers
+    const buttons = listEl.querySelectorAll('.btn-claim-milestone:not([disabled])');
+    for (let b = 0; b < buttons.length; b++) {
+        (function(btn) {
+            btn.addEventListener('click', function() {
+                const milestoneId = parseInt(btn.getAttribute('data-milestone-id'), 10);
+                claimMilestone(milestoneId, btn);
+            });
+        })(buttons[b]);
+    }
+}
+
+async function claimMilestone(milestoneId, buttonEl) {
+    if (!buttonEl) return;
+    buttonEl.disabled = true;
+    buttonEl.textContent = '⏳';
+
+    try {
+        const res = await apiFetch('/api/referral/claim/' + milestoneId, { method: 'POST' });
+        const data = await res.json();
+
+        if (data && data.status === 'success' && data.success) {
+            if (currentReferralMilestonesClaimed.indexOf(milestoneId) === -1) {
+                currentReferralMilestonesClaimed.push(milestoneId);
+            }
+            renderMilestones();
+            showToast('🎉 Вы получили ' + (data.stars_earned || 0) + '⭐ за этот мильстоун!');
+        } else {
+            showToast('❌ Не удалось забрать бонус. Попробуйте позже.');
+            if (buttonEl) { buttonEl.disabled = false; buttonEl.textContent = 'Забрать'; }
+        }
+    } catch (err) {
+        console.error('[Referral] claim error:', err);
+        showToast('❌ Ошибка сети. Проверьте соединение.');
+        if (buttonEl) { buttonEl.disabled = false; buttonEl.textContent = 'Забрать'; }
+    }
+}
+
+// ============================================================
+// REFERRAL ENGINE — invite link actions (copy / share)
+// ============================================================
+async function copyReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    let link = currentReferralInviteLink || (input && input.value) || '';
+    if (!link) {
+        showToast('Ссылка пока недоступна');
+        return;
+    }
+
+    try {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(link);
+            showToast('✅ Ссылка скопирована в буфер обмена');
+        } else {
+            if (input) { input.select(); }
+            if (document.execCommand) { document.execCommand('copy'); }
+            showToast('✅ Ссылка скопирована');
+        }
+    } catch (err) {
+        showToast('❌ Не удалось скопировать');
+    }
+}
+
+function selectReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    if (input) input.select();
+}
+
+async function shareReferralLink() {
+    const input = document.getElementById('referral-link-input');
+    let link = currentReferralInviteLink || (input && input.value) || '';
+    if (!link) {
+        showToast('Ссылка пока недоступна');
+        return;
+    }
+
+    // Try Telegram native share first
+    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openLink) {
+        try {
+            window.Telegram.WebApp.openLink(link);
+            return;
+        } catch (e) { /* fall through */ }
+    }
+
+    // Fallback: Web Share API
+    if (navigator.share) {
+        try {
+            await navigator.share({
+                title: 'Пригласи друга в Onyx',
+                text: 'Давай поиграем вместе!',
+                url: link,
+            });
+        } catch (e) {
+            showToast('Ссылка: ' + link);
+        }
+    } else {
+        showToast('Ссылка: ' + link);
+    }
+}
+
+// ============================================================
+// INIT — load profiles, streaks & referral engine on startup
+// ============================================================
+async function loadUserProfileAndFeatures() {
+    try {
+        const res = await apiFetch('/api/user/me');
+        if (!res.ok) throw new Error('Failed to load user');
+        const data = await res.json();
+
+        const user = data && data.user;
+        if (!user) return;
+
+        // ---- Streaks ----
+        currentStreakDays = user.streak_days || 0;
+        showStreakBadge(currentStreakDays);
+        setupStreakBadgeTap();
+
+        // ---- Referrals ----
+        currentInviteCount = user.invite_count || 0;
+        currentReferralMilestonesClaimed = user.referral_milestones_claimed || [];
+        currentReferralInviteLink = '';
+
+        await loadReferralData();
+    } catch (err) {
+        console.error('[Init] loadUserProfileAndFeatures error:', err);
+    }
+}
+
+// Expose to window for inline onclick handlers
+window.showStreakBadge = showStreakBadge;
+window.loadUserProfileAndFeatures = loadUserProfileAndFeatures;
+window.copyReferralLink = copyReferralLink;
+window.selectReferralLink = selectReferralLink;
+window.shareReferralLink = shareReferralLink;
+window.claimMilestone = claimMilestone;
 // Функция копирования в буфер обмена с поддержкой iframe-песочницы
 function copyToClipboard(text) {
     if (navigator.clipboard && window.isSecureContext) {
