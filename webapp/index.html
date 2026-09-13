@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
@@ -155,44 +155,6 @@
                         </div>
                         <button class="btn-task-action" id="btn-ref-action" onclick="handleReferralAction()">Пригласить</button>
                     </div>
-                    <!-- Referral Block: Friends / Earn Tab -->
-                    <div id="referral-block" class="referral-block" style="display:none;">
-                        <div class="referral-header">
-                            <h3 class="referral-title">🎯 Пригласи друга</h3>
-                            <p class="referral-subtitle">Получай_stars и бонусы за каждую_приглачённую_человека</p>
-                        </div>
-
-                        <div class="referral-stats">
-                            <div class="referral-stat">
-                                <span class="referral-stat-value" id="referral-count">0</span>
-                                <span class="referral-stat-label">приглашённых</span>
-                            </div>
-                        </div>
-
-                        <div class="referral-invite-row">
-                            <input
-                                type="text"
-                                id="referral-link-input"
-                                class="referral-link-input"
-                                readonly
-                                placeholder="https://t.me/..."
-                                onclick="selectReferralLink()"
-                            />
-                            <button id="btn-copy-link" class="btn-copy-link" onclick="copyReferralLink()">
-                                📋 Скопировать
-                            </button>
-                            <button id="btn-share-link" class="btn-share-link" onclick="shareReferralLink()">
-                                📤 Поделиться
-                            </button>
-                        </div>
-
-                        <div class="referral-milestones">
-                            <h4 class="milestones-title">Мильстоуны</h4>
-                            <div id="milestones-list" class="milestones-list"></div>
-                        </div>
-                    </div>
-                    <!-- /Referral Block -->
-
                 </div>
             </div>
 
@@ -201,17 +163,12 @@
             <div id="page-reactor" class="app-page active">
                 <!-- БЛОК 1 (Header) -->
             <div class="reactor-dashboard" style="display: flex; justify-content: space-between; align-items: center; width: 100%;margin-top: 60px;">
-                <div class="balance-group" style="display:flex; align-items:center; gap:8px;">
-<div class="balance-pill">
+                <div class="balance-pill">
                     <span id="stars-value">0</span>
                     <img src="telegram_star.png?v=1.0.5" class="balance-star-icon" alt="stars" onerror="this.style.display='none'">
-                </div>
-<div id="streak-badge" class="streak-badge" title="Ежедневный_streak" style="display:none;">
-                    <span class="streak-fire">🔥</span>
-                    <span class="streak-count" id="streak-count">0</span>
-                    <span class="streak-label">дней</span>
                 </div>
-<div class="mascot-wrapper" style="position: absolute; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; margin-top: 10px; z-index: 5;">
+                    
+                    <div class="mascot-wrapper" style="position: absolute; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; margin-top: 10px; z-index: 5;">
                         <span style="font-family: 'Syncopate', sans-serif; font-size: 24px; letter-spacing: 6px; font-weight: 900; text-transform: uppercase; color: #ffffff; margin-bottom: 2px; filter: drop-shadow(0 0 12px rgba(168, 85, 247, 0.6));">ONYX</span>
                     </div>
                     
@@ -261,13 +218,7 @@
                         <span class="live-wins-separator">•</span>
                         <span class="live-wins-item"><span class="win-emoji">👾</span> Neon_Night won Tama Gadget NFT</span>
                         <span class="live-wins-separator">•</span>
-                    </div>
-</div>
-
-                    
-                    
-                <!-- Daily Streaks Badge -->
-                
+                    </div>
                 </div>
             </div>
 

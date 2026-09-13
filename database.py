@@ -10,14 +10,12 @@ import os
 
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     Column,
     Date,
     DateTime,
     Float,
     ForeignKey,
     Integer,
-    JSON,
     String,
     create_engine,
     event,
@@ -39,11 +37,8 @@ class User(Base):
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
     # --- Daily Streaks ---
-    streak_days = Column(Integer, nullable=False, default=0)  # Количество подряд идущих дней активности
+    streak_days = Column(Integer, default=0)  # Количество подряд идущих дней активности
     last_streak_date = Column(Date, nullable=True)  # Дата последнего учёта дня streaks (без времени)
-    # --- Referral Engine ---
-    referral_milestones_claimed = Column(JSON, default=list, nullable=False)  # Список ID мильстоунов, уже полученных пользователем
-    onboarding_completed = Column(Boolean, default=False, nullable=False)  # Прошел ли пользователь онбординг (ввод своего имени)
 
 
 class JackpotPool(Base):
@@ -231,23 +226,6 @@ def _migrate_existing_tables():
                     )
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.last_streak_date')
-
-            # --- Referral Engine ---
-            if 'referral_milestones_claimed' not in columns:
-                with engine.connect() as conn:
-                    conn.execute(
-                        text("ALTER TABLE users ADD COLUMN referral_milestones_claimed TEXT DEFAULT '[]'")
-                    )
-                    conn.commit()
-                print('[DB MIGRATION] Добавлена колонка users.referral_milestones_claimed')
-
-            if 'onboarding_completed' not in columns:
-                with engine.connect() as conn:
-                    conn.execute(
-                        text("ALTER TABLE users ADD COLUMN onboarding_completed INTEGER DEFAULT 0")
-                    )
-                    conn.commit()
-                print('[DB MIGRATION] Добавлена колонка users.onboarding_completed')
 
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():
