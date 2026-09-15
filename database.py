@@ -36,9 +36,9 @@ class User(Base):
     invite_count = Column(Integer, default=0)  # Счетчик рефералов
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
-    # --- Daily Streaks ---
-    streak_days = Column(Integer, default=0)  # Количество подряд идущих дней активности
-    last_streak_date = Column(Date, nullable=True)  # Дата последнего учёта дня streaks (без времени)
+    # --- Daily Streaks (ежедневная серия входов) ---
+    streak_days = Column(Integer, default=0, nullable=False)  # Количество подряд идущих дней серии
+    last_streak_date = Column(Date, nullable=True)  # Дата ПОСЛЕДНЕГО ПОЛУЧЕНИЯ награды за серию (без времени)
 
 
 class JackpotPool(Base):

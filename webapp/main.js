@@ -7,6 +7,20 @@ let isSubscribed = false;
 let freeSpinAvailable = localStorage.getItem('onyx_free_spin_available') !== 'false';
 let nextFreeSpinTime = parseInt(localStorage.getItem('onyx_next_free_spin')) || 0;
 
+// --- Ежедневная серия (streaks): состояние, синхронизируемое с сервером ---
+// Объявлено среди прочих глобальных переменных, т.к. обращение к состоянию
+// (loadStreakState/applyStreakState) происходит уже при запуске приложения.
+// Награды дублируют game_logic.STREAK_REWARDS и перезаписываются ответом
+// сервера (поле streak_rewards в /api/user/me).
+const DEFAULT_STREAK_REWARDS = [10, 20, 30, 40, 50, 60, 100];
+
+let streakDays = 0;
+let canClaimStreak = false;
+let streakRewards = DEFAULT_STREAK_REWARDS.slice();
+let streakStateLoaded = false;
+let streakAutoShown = false;
+let isClaimingStreak = false;
+
 // Кэш-бюст для статики: iOS Telegram WebView агрессивно кэширует PNG и может
 // возвращать устаревшие/404-картинки. Меняйте это значение при обновлении
 // ассетов, чтобы все <img> принудительно перезапрашивались с новым URL.
@@ -228,6 +242,10 @@ async function loadUserBalance(attempts) {
                     updateStarsDisplay();
                 }
                 console.log('Баланс синхронизирован с сервера:', currentStars);
+                // /api/user тоже отдаёт поля серии — держим бейдж в актуальном виде.
+                if (typeof applyStreakState === 'function') {
+                    applyStreakState(data.user);
+                }
                 return currentStars;
             }
         } catch (e) {
@@ -1595,7 +1613,7 @@ window.openScreen = openScreen;
 initReactor();
 updateProfileData();
 updateStarsDisplay();
-loadUserBalance(); // Запрашиваем /api/user и выставляем реальный баланс из БД
+loadStreakState(); // GET /api/user/me: реальный баланс из БД + состояние ежедневной серии
 renderInventory();
 loadInventoryFromServer(); // Запрашиваем /api/inventory и мержим серверный инвентарь NFT
 // ==========================================
@@ -1891,6 +1909,12 @@ window.spinRoulette = spinRoulette;
 window.handleReferralAction = handleReferralAction;
 window.updateReferralUI = updateReferralUI;
 
+// Ежедневная серия (streaks): модалка, получение награды, синхронизация.
+window.openStreakModal = openStreakModal;
+window.closeStreakModal = closeStreakModal;
+window.claimStreak = claimStreak;
+window.loadStreakState = loadStreakState;
+
 window.closeInventory = closeInventory;
 window.closeModalWindow = closeModalWindow;
 window.handleModalAction = handleModalAction;
@@ -1950,9 +1974,286 @@ function triggerParticleExplosion(container) {
 
 
 // ==========================================
+// 🔥 ЕЖЕДНЕВНАЯ СЕРИЯ (DAILY STREAK) — СЕРВЕРНАЯ ЛОГИКА
+// ==========================================
+// Источник правды — backend: GET /api/user/me (streak_days, can_claim_streak,
+// streak_rewards) и POST /api/streak/claim (начисление Stars на баланс).
+// Переменные состояния (streakDays / canClaimStreak / streakRewards) объявлены
+// в начале файла вместе с остальными глобальными переменными.
+// Тактильный отклик Telegram (безопасен вне Telegram и без HapticFeedback).
+function streakHaptic(type) {
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (!tg || !tg.HapticFeedback) return;
+        if (type === 'success' || type === 'error') {
+            tg.HapticFeedback.notificationOccurred(type);
+        } else {
+            tg.HapticFeedback.impactOccurred(type || 'light');
+        }
+    } catch (e) { /* HapticFeedback недоступен */ }
+}
+
+// Русское склонение слова «день» для текста серии.
+function pluralDays(n) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return 'день';
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'дня';
+    return 'дней';
+}
+
+// Применяет состояние серии, полученное с сервера (/api/user/me).
+function applyStreakState(user) {
+    if (!user) return;
+    if (typeof user.streak_days !== 'undefined') {
+        streakDays = parseInt(user.streak_days, 10) || 0;
+    }
+    if (typeof user.can_claim_streak !== 'undefined') {
+        canClaimStreak = user.can_claim_streak === true;
+    }
+    if (Array.isArray(user.streak_rewards) && user.streak_rewards.length) {
+        streakRewards = user.streak_rewards.map(function (v) { return parseInt(v, 10) || 0; });
+    }
+    streakStateLoaded = true;
+    updateStreakUI();
+}
+
+// Обновляет бейдж под LIVE-тикером и подпись карточки в главном меню.
+function updateStreakUI() {
+    const countElem = document.getElementById('streak-live-count');
+    if (countElem) countElem.innerText = streakDays;
+
+    const badge = document.getElementById('streak-live-badge');
+    if (badge) badge.classList.toggle('can-claim', canClaimStreak);
+
+    const cardSub = document.getElementById('streak-card-sub');
+    if (cardSub) {
+        cardSub.innerText = canClaimStreak
+            ? 'Награда за сегодня ждёт тебя! 🎁'
+            : 'Заходи каждый день за Stars';
+    }
+
+    updateStreakModalState();
+}
+
+// Приводит кнопку и подпись серии в модалке в соответствие с состоянием.
+function updateStreakModalState() {
+    const btn = document.getElementById('btn-claim-streak');
+    if (btn) {
+        btn.disabled = !canClaimStreak || isClaimingStreak;
+        btn.classList.toggle('claimed', !canClaimStreak);
+        btn.innerText = canClaimStreak ? 'ЗАБРАТЬ НАГРАДУ ⭐' : 'ЗАБРАНО СЕГОДНЯ';
+    }
+
+    const progress = document.getElementById('streak-progress-text');
+    if (progress) {
+        progress.innerText = streakDays > 0
+            ? ('Серия: ' + streakDays + ' ' + pluralDays(streakDays) + ' подряд')
+            : 'Серия ещё не начата';
+    }
+}
+
+// Рисует сетку 7 дней: полученные — с галочкой ✓, текущий — со свечением.
+function renderStreakDaysGrid() {
+    const grid = document.getElementById('streak-days-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    const total = streakRewards.length || DEFAULT_STREAK_REWARDS.length;
+    // Текущий день в цикле награды: если награда доступна — следующий день,
+    // иначе — день, за который награда уже получена (день 7+ = последняя ячейка).
+    const currentDay = Math.min(canClaimStreak ? streakDays + 1 : streakDays, total);
+
+    for (let i = 0; i < total; i++) {
+        const day = i + 1;
+        const reward = (typeof streakRewards[i] !== 'undefined')
+            ? streakRewards[i]
+            : DEFAULT_STREAK_REWARDS[DEFAULT_STREAK_REWARDS.length - 1];
+        const claimed = canClaimStreak ? day < currentDay : day <= currentDay;
+
+        const cell = document.createElement('div');
+        cell.className = 'streak-day';
+        if (claimed) cell.classList.add('claimed');
+        if (day === currentDay) cell.classList.add('current');
+        if (day === total) cell.classList.add('streak-day-final');
+
+        const label = document.createElement('span');
+        label.className = 'streak-day-label';
+        label.innerText = 'День ' + day;
+
+        const rewardElem = document.createElement('span');
+        rewardElem.className = 'streak-day-reward';
+        rewardElem.innerText = reward;
+        const star = document.createElement('span');
+        star.className = 'streak-day-star';
+        star.innerText = '⭐';
+        rewardElem.appendChild(star);
+
+        cell.appendChild(label);
+        cell.appendChild(rewardElem);
+
+        if (claimed) {
+            const check = document.createElement('span');
+            check.className = 'streak-day-check';
+            check.innerText = '✓';
+            cell.appendChild(check);
+        }
+
+        grid.appendChild(cell);
+    }
+}
+
+function openStreakModal() {
+    streakHaptic('light');
+    renderStreakDaysGrid();
+    updateStreakModalState();
+    const modal = document.getElementById('streak-modal');
+    if (modal) modal.classList.add('open');
+    // Если состояние ещё не подтянуто с сервера — запрашиваем его.
+    if (!streakStateLoaded) loadStreakState();
+}
+
+function closeStreakModal() {
+    const modal = document.getElementById('streak-modal');
+    if (modal) modal.classList.remove('open');
+}
+
+// Праздничный тост после получения награды (сам скрывается через 3.2 c).
+function showStreakToast(text) {
+    let toast = document.getElementById('streak-toast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'streak-toast';
+        toast.className = 'streak-toast';
+        document.body.appendChild(toast);
+    }
+    toast.innerText = text;
+    toast.classList.remove('show');
+    void toast.offsetWidth; // перезапуск CSS-анимации появления
+    toast.classList.add('show');
+
+    if (toast._hideTimer) clearTimeout(toast._hideTimer);
+    toast._hideTimer = setTimeout(function () {
+        toast.classList.remove('show');
+    }, 3200);
+}
+
+// Загружает баланс + состояние серии одним запросом GET /api/user/me.
+async function loadStreakState() {
+    try {
+        const data = await apiFetch('/api/user/me', { method: 'GET' });
+        if (data && data.status === 'success' && data.user) {
+            if (typeof data.user.balance !== 'undefined') {
+                currentStars = Number(data.user.balance) || 0;
+                localStorage.setItem('onyx_stars', String(currentStars));
+                updateStarsDisplay();
+            }
+            applyStreakState(data.user);
+            return true;
+        }
+    } catch (e) {
+        console.warn('Не удалось получить состояние серии с сервера:', e);
+    }
+
+    // Fallback: старый эндпоинт /api/user (баланс без полей серии).
+    await loadUserBalance();
+    return false;
+}
+
+// Автопоказ модалки при запуске, если награда за сегодня ещё не забрана.
+// tries ограничивает число повторов, если сервер недоступен.
+function maybeAutoOpenStreakModal(tries) {
+    const attempt = tries || 0;
+    if (streakAutoShown) return;
+
+    if (!streakStateLoaded) {
+        if (attempt >= 3) return;
+        loadStreakState().then(function () {
+            maybeAutoOpenStreakModal(attempt + 1);
+        });
+        return;
+    }
+
+    if (canClaimStreak) {
+        streakAutoShown = true;
+        openStreakModal();
+    }
+}
+
+// Получение ежедневной награды: POST /api/streak/claim.
+async function claimStreak() {
+    if (isClaimingStreak) return;
+
+    if (!canClaimStreak) {
+        showStreakToast('Награда за сегодня уже забрана 🔥');
+        streakHaptic('error');
+        return;
+    }
+
+    isClaimingStreak = true;
+    updateStreakModalState();
+    streakHaptic('medium');
+
+    try {
+        const data = await apiFetch('/api/streak/claim', { method: 'POST' });
+
+        if (!data || data.status !== 'success') {
+            throw new Error((data && data.message) || 'Не удалось получить награду');
+        }
+
+        const reward = Number(data.reward_stars) || 0;
+        streakDays = Number(data.streak_days) || (streakDays + 1);
+        canClaimStreak = false;
+        streakStateLoaded = true;
+
+        if (typeof data.new_balance !== 'undefined') {
+            currentStars = Number(data.new_balance) || 0;
+            localStorage.setItem('onyx_stars', String(currentStars));
+            updateStarsDisplay();
+        }
+
+        updateStreakUI();
+        renderStreakDaysGrid();
+
+        // Праздник: конфетти в модалке + тост + тактильный отклик.
+        const content = document.querySelector('#streak-modal .streak-modal-content');
+        if (content && typeof triggerConfetti === 'function') {
+            triggerConfetti(content);
+        }
+        showStreakToast('🔥 +' + reward + ' Stars зачислено! Серия: ' + streakDays + ' ' + pluralDays(streakDays));
+        streakHaptic('success');
+    } catch (e) {
+        console.warn('Ошибка получения ежедневной награды:', e);
+
+        if (e && e.status === 400) {
+            // Сервер: награда за сегодня уже получена — синхронизируем UI.
+            canClaimStreak = false;
+            streakStateLoaded = true;
+            updateStreakUI();
+            renderStreakDaysGrid();
+            showStreakToast('Награда за сегодня уже забрана 🔥');
+        } else {
+            showStreakToast((e && e.message) ? e.message : 'Ошибка получения награды');
+        }
+        streakHaptic('error');
+    } finally {
+        isClaimingStreak = false;
+        updateStreakModalState();
+    }
+}
+
+// ==========================================
 // DAILY REWARD LOGIC
 // ==========================================
 function checkDailyReward() {
+    // Серверная ежедневная серия заменила legacy localStorage-бонус:
+    // показываем модалку «Ежедневный бонус», если can_claim_streak === true
+    // (награда начисляется сервером через POST /api/streak/claim).
+    if (typeof maybeAutoOpenStreakModal === 'function') {
+        maybeAutoOpenStreakModal();
+        return;
+    }
+
     const lastClaim = localStorage.getItem('onyx_last_daily_claim');
     const now = new Date().getTime();
     

@@ -15,12 +15,16 @@ from aiogram.types import LabeledPrice
 
 # Импортируем роутер из нашего bot.py
 from bot import router as bot_router
-# Импортируем логику рулетки и донатов
+# Импортируем логику рулетки, донатов и ежедневной серии (streaks)
 from game_logic import (
     SpinLimitError,
+    StreakAlreadyClaimedError,
+    claim_daily_streak,
+    get_streak_state,
+    get_user_inventory,
     handle_free_spin,
     handle_paid_spin,
-    get_user_inventory,
+    update_daily_streak,
 )
 # Импортируем модель пользователя и функцию чтения записи юзера
 from database import SessionLocal, User, get_db, init_db
@@ -141,7 +145,7 @@ async def health():
 def _get_user_record(user_id: int):
     """Синхронно читает (или создает) пользователя и возвращает его данные.
     Пользователь, созданный впервые, ВСЕГДА получает баланс строго 0.
-    При каждом обращении обновляется счётчик ежедневного streaks."""
+    При каждом обращении обновляется состояние ежедневной серии (streaks)."""
     db = SessionLocal()
     try:
         user = db.query(User).filter_by(id=user_id).first()
@@ -151,31 +155,54 @@ def _get_user_record(user_id: int):
             db.commit()
             db.refresh(user)
 
-        # Обновляем ежедневный streaks при каждом обращении к профилю.
-        from game_logic import update_daily_streak
-        streak = update_daily_streak(user, db)
+        # Обновляем состояние серии при каждом обращении к профилю:
+        # серия жива (вчера), уже засчитана (сегодня) или сброшена (пропуск).
+        update_daily_streak(user, db)
+        streak = get_streak_state(user)
 
         return {
             "id": user.id,
             "username": user.username,
             "balance": round(float(user.balance or 0.0), 2),
-            "streak_days": streak,
+            "streak_days": streak["streak_days"],
+            "can_claim_streak": streak["can_claim_streak"],
+            "streak_rewards": streak["streak_rewards"],
         }
     finally:
         db.close()
 
 
 @app.get("/api/user")
-@app.get("/user")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+@app.get("/api/user/me")  # Основной эндпоинт Mini App (баланс + состояние серии)
+@app.get("/user")
+@app.get("/user/me")  # Алиасы без префикса: nginx проксирует /api/* -> backend/*
 async def get_user(current_user_id: int = Depends(get_current_user)):
-    """Возвращает объект юзера из БД, включая его актуальный balance (Stars).
-    user_id берётся строго из валидированного initData (X-Telegram-Init-Data)."""
+    """Возвращает объект юзера из БД, включая его актуальный balance (Stars),
+    streak_days (дней серии подряд) и can_claim_streak (доступна ли награда за
+    сегодня). user_id берётся строго из валидированного initData
+    (X-Telegram-Init-Data)."""
     try:
         user_data = await asyncio.to_thread(_get_user_record, current_user_id)
         return {"status": "success", "user": user_data}
     except Exception as e:
         print(f"[USER API ERROR] {e}")
         return {"status": "error", "message": "Ошибка получения пользователя"}
+
+
+@app.post("/api/streak/claim")
+@app.post("/streak/claim")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def claim_streak(current_user_id: int = Depends(get_current_user)):
+    """Ежедневная награда за серию входов (Stars).
+
+    Доступна один раз в сутки: если награда за сегодня уже получена —
+    400 с текстом "Already claimed today"."""
+    try:
+        return await asyncio.to_thread(claim_daily_streak, current_user_id)
+    except StreakAlreadyClaimedError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[STREAK CLAIM ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при получении награды")
 
 
 @app.post("/api/spin/free")

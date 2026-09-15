@@ -426,40 +426,159 @@ def get_user_inventory(user_id: int):
 # DAILY STREAKS
 # ============================================================
 
+def _as_date(value):
+    """Приводит значение date-колонки к datetime.date.
+
+    SQLAlchemy хранит DATE как datetime.date (PostgreSQL) либо как TEXT
+    (SQLite) — во втором случае из БД может прийти строка 'YYYY-MM-DD'.
+    Любое нераспознанное значение трактуется как «даты не было» (None).
+    """
+    if value is None:
+        return None
+    # datetime — подкласс date, поэтому проверяем его ПЕРВЫМ.
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.strip()).date()
+        except ValueError:
+            return None
+    return None
+
+
+# Награда за день серии: День 1 — 10 ⭐, День 2 — 20 ⭐ ... День 6 — 60 ⭐,
+# День 7 и далее — 100 ⭐. Список — ЕДИНЫЙ источник правды для бэкенда,
+# отдаётся фронтенду в /api/user/me (поле streak_rewards) для сетки 7 дней.
+STREAK_REWARDS = [10, 20, 30, 40, 50, 60, 100]
+STREAK_REWARD_DAYS = len(STREAK_REWARDS)  # длина цикла сетки награды (7 дней)
+
+
+def get_streak_reward(streak_day: int) -> int:
+    """Награда в Stars за день серии (день 7 и далее — максимум)."""
+    try:
+        day = int(streak_day)
+    except (TypeError, ValueError):
+        day = 1
+    if day < 1:
+        day = 1
+    index = min(day, STREAK_REWARD_DAYS) - 1
+    return STREAK_REWARDS[index]
+
+
 def update_daily_streak(user: User, db: Session) -> int:
-    """Обновляет счётчик ежедневного streaks при логине или получении free spin.
+    """Обновляет состояние ежедневной серии при входе в приложение.
 
     Правила:
-      - Если last_streak_date == сегодня: ничего не делаем (день уже учтён).
-      - Если last_streak_date == вчера: streak_days += 1, обновляем дату.
-      - Иначе (день пропущен или первый вход): streak_days = 1, обновляем дату.
+      - last_streak_date == сегодня: серия продолжается как есть (награда
+        за сегодня уже получена);
+      - last_streak_date == вчера: серия жива — streak_days НЕ меняем
+        (сегодняшний день будет засчитан в момент получения награды);
+      - иначе (пропущено больше одного дня или первый вход): streak_days = 0.
 
-    Возвращает актуальное значение streak_days после обновления.
+    ВАЖНО: метод НЕ выдаёт награду и НЕ записывает сегодняшнюю дату в
+    last_streak_date — дата фиксируется только в claim_daily_streak(),
+    иначе повторный claim в тот же день стал бы невозможен.
+
+    Возвращает актуальное значение streak_days.
     """
     today = date.today()
-    last_date = user.last_streak_date
-
-    if last_date is not None:
-        # SQLAlchemy хранит date-колонки как datetime.date (если тип DATE) —
-        # сравниваем напрямую. Если же SQLite хранит как текст, last_date
-        # может быть str; в этом случае приводим к date.
-        if isinstance(last_date, str):
-            try:
-                last_date = datetime.date.fromisoformat(last_date)
-            except ValueError:
-                last_date = None
+    last_date = _as_date(user.last_streak_date)
+    streak_days = int(user.streak_days or 0)
 
     if last_date == today:
-        # Уже учтён сегодня — ничего не меняем.
-        return user.streak_days
+        # Награда за сегодня уже получена — серия продолжается.
+        return streak_days
 
     if last_date == today - timedelta(days=1):
-        # Вчера был активен — продолжаем streaks.
-        user.streak_days += 1
-    else:
-        # День пропущен (или первый вход) — сбрасываем на 1.
-        user.streak_days = 1
+        # Вчерашний день был отмечен — серия продолжается без изменений.
+        return streak_days
 
-    user.last_streak_date = today
-    db.commit()
-    return user.streak_days
+    # День пропущен (или это первый вход) — серия сброшена.
+    if streak_days != 0:
+        user.streak_days = 0
+        db.commit()
+    return int(user.streak_days or 0)
+
+
+def get_streak_state(user: User) -> dict:
+    """Состояние серии для API (/api/user/me): дни, флаг награды и сетка наград."""
+    today = date.today()
+    last_date = _as_date(user.last_streak_date)
+    return {
+        'streak_days': int(user.streak_days or 0),
+        'can_claim_streak': last_date != today,
+        'streak_rewards': list(STREAK_REWARDS),
+    }
+
+
+class StreakAlreadyClaimedError(Exception):
+    """Награда за сегодня уже получена (claim раз в сутки).
+    Перехватывается на уровне эндпоинта и превращается в 400 Bad Request.
+    """
+
+    def __init__(self, message: str = "Already claimed today"):
+        super().__init__(message)
+        self.message = message
+
+
+def claim_daily_streak(user_id: int) -> dict:
+    """Выдаёт ежедневную награду за серию входов и начисляет Stars на баланс.
+
+    Правила:
+      - если награда за сегодня уже получена (last_streak_date == сегодня)
+        -> StreakAlreadyClaimedError;
+      - streak_days += 1 (вчерашняя дата) либо 1 (серия начинается заново);
+      - награда по сетке STREAK_REWARDS (день 7+ = 100 ⭐) зачисляется в balance;
+      - last_streak_date = сегодня, затем commit.
+
+    Возвращает {"status", "reward_stars", "new_balance", "streak_days"}.
+    """
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=user_id).first()
+        if not user:
+            user = User(id=user_id, username=None, balance=0.0)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+        today = date.today()
+        last_date = _as_date(user.last_streak_date)
+
+        if last_date == today:
+            raise StreakAlreadyClaimedError()
+
+        if last_date == today - timedelta(days=1):
+            # Серия продолжается: +1 день.
+            user.streak_days = int(user.streak_days or 0) + 1
+        else:
+            # Пропуск больше дня (или первый claim) — серия начинается заново.
+            user.streak_days = 1
+
+        reward = get_streak_reward(user.streak_days)
+        user.balance = float(user.balance or 0.0) + float(reward)
+        user.last_streak_date = today
+        db.commit()
+
+        new_balance = round(float(user.balance or 0.0), 2)
+        streak_days = int(user.streak_days or 0)
+        _log(f'[STREAK] user={user_id} день серии={streak_days} '
+             f'награда={reward} Stars баланс={new_balance}')
+
+        return {
+            'status': 'success',
+            'reward_stars': reward,
+            'new_balance': new_balance,
+            'streak_days': streak_days,
+        }
+    except StreakAlreadyClaimedError:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        _log(f'[STREAK ERROR] {e}')
+        raise
+    finally:
+        db.close()

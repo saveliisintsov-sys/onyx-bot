@@ -1731,3 +1731,425 @@ body {
     object-fit: contain !important;
     transform: scale(1.1) !important;
 }
+/* ==========================================================================
+   🔥 DAILY STREAK (ЕЖЕДНЕВНАЯ СЕРИЯ): БЕЙДЖ ПОД LIVE-ТИКЕРОМ,
+   КАРТОЧКА В ГЛАВНОМ МЕНЮ И МОДАЛКА С НАГРАДАМИ
+   ========================================================================== */
+
+/* --- 1. Бейдж «Дней серии» прямо под LIVE-тикером --- */
+.streak-live-badge {
+    width: fit-content;
+    margin: 0 auto 12px;
+    padding: 6px 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 20px;
+    background: rgba(24, 10, 6, 0.55);
+    border: 0.5px solid rgba(255, 140, 0, 0.35);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: #ffc38a;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 0 10px rgba(255, 140, 0, 0.3),
+                inset 0 1px 1px rgba(255, 255, 255, 0.08);
+    transition: transform 0.15s ease, border-color 0.25s ease;
+    animation: streak-badge-pulse 2.6s ease-in-out infinite;
+}
+
+.streak-live-badge:active { transform: scale(0.96); }
+
+.streak-live-badge .fire-icon {
+    font-size: 14px;
+    line-height: 1;
+    filter: drop-shadow(0 0 6px rgba(255, 140, 0, 0.8));
+    animation: streak-fire-flicker 1.2s ease-in-out infinite alternate;
+}
+
+/* Награда доступна — усиленное свечение + пульсирующая точка */
+.streak-live-badge.can-claim {
+    border-color: rgba(255, 170, 60, 0.85);
+    animation: streak-badge-pulse-strong 1.8s ease-in-out infinite;
+}
+
+.streak-live-badge.can-claim::after {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #ff8c00;
+    box-shadow: 0 0 8px #ff8c00;
+    animation: pulse-win 1.2s infinite;
+}
+
+/* --- 2. Карточка «Ежедневная серия» в списке главного меню --- */
+#home-page-container .menu-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 96px;
+    padding: 18px 22px;
+    border-radius: 32px;
+    cursor: pointer;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    backdrop-filter: blur(8px) brightness(80%) contrast(115%);
+    -webkit-backdrop-filter: blur(8px) brightness(80%) contrast(115%);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3),
+                inset 0 1px 1px rgba(255, 255, 255, 0.2);
+    transition: transform 0.2s cubic-bezier(0.1, 0.8, 0.2, 1),
+                filter 0.2s ease, box-shadow 0.3s ease;
+}
+
+#home-page-container .menu-card:active {
+    transform: scale(0.97);
+    filter: brightness(130%);
+}
+
+#home-page-container .menu-card-info {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+#home-page-container .menu-card-info h3 {
+    font-family: 'Syncopate', sans-serif;
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: #ffffff;
+    margin: 0;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+#home-page-container .menu-card-info p {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.55);
+    margin: 0;
+}
+
+#home-page-container .menu-card-icon {
+    position: relative;
+    z-index: 2;
+    font-size: 34px;
+    line-height: 1;
+    filter: drop-shadow(0 0 12px rgba(255, 140, 0, 0.75));
+    animation: streak-fire-flicker 1.4s ease-in-out infinite alternate;
+}
+
+/* Оранжевое свечение карточки серии (в тёмно-фиолетовой палитре Onyx) */
+#home-page-container .streak-card {
+    border-color: rgba(255, 140, 0, 0.28);
+    background: linear-gradient(135deg,
+                rgba(255, 140, 0, 0.10) 0%,
+                rgba(168, 85, 247, 0.14) 60%,
+                rgba(255, 255, 255, 0.05) 100%);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35),
+                inset 0 1px 1px rgba(255, 255, 255, 0.18),
+                0 0 14px rgba(255, 140, 0, 0.22);
+}
+
+/* --- 3. Модалка «Ежедневный бонус» (backdrop blur + жидкое стекло) --- */
+.streak-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(2, 1, 4, 0.5);
+    backdrop-filter: blur(10px) saturate(120%);
+    -webkit-backdrop-filter: blur(10px) saturate(120%);
+    z-index: 6500;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.3s ease, visibility 0.3s ease;
+}
+
+.streak-modal.open { opacity: 1; visibility: visible; }
+
+.streak-modal-content {
+    position: relative;
+    width: 100%;
+    max-width: 360px;
+    padding: 26px 20px 22px;
+    border-radius: 32px;
+    overflow: hidden;
+    background: rgba(14, 6, 26, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(16px) contrast(125%) brightness(105%);
+    -webkit-backdrop-filter: blur(16px) contrast(125%) brightness(105%);
+    box-shadow: 0 30px 70px rgba(0, 0, 0, 0.7),
+                inset 0 1px 2px rgba(255, 255, 255, 0.22),
+                0 0 28px rgba(255, 140, 0, 0.14);
+    transform: translateY(18px) scale(0.94);
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.streak-modal.open .streak-modal-content { transform: translateY(0) scale(1); }
+
+.streak-modal-glow {
+    position: absolute;
+    top: -70px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 240px;
+    height: 180px;
+    pointer-events: none;
+    background: radial-gradient(circle, rgba(255, 140, 0, 0.32) 0%, rgba(255, 140, 0, 0) 70%);
+}
+
+.streak-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 3;
+}
+
+.streak-header {
+    position: relative;
+    text-align: center;
+    margin-bottom: 16px;
+}
+
+.streak-fire-big {
+    font-size: 34px;
+    line-height: 1;
+    margin-bottom: 8px;
+    filter: drop-shadow(0 0 14px rgba(255, 140, 0, 0.8));
+    animation: streak-fire-flicker 1.3s ease-in-out infinite alternate;
+}
+
+.streak-modal-title {
+    font-family: 'Syncopate', sans-serif;
+    font-size: 14px;
+    font-weight: 900;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: #ffffff;
+    margin: 0 0 6px;
+    text-shadow: 0 0 12px rgba(255, 140, 0, 0.35);
+}
+
+.streak-modal-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.55);
+    margin: 0;
+}
+
+/* --- 4. Сетка 7 дней (текущий день подсвечен, полученные — с галочкой) --- */
+.streak-days-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin: 4px 0 2px;
+}
+
+.streak-day {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 62px;
+    padding: 10px 4px 9px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    transition: background 0.3s ease, border-color 0.3s ease,
+                box-shadow 0.3s ease, transform 0.3s ease;
+}
+
+/* День 7+ (максимальная награда) занимает две колонки */
+.streak-day-final { grid-column: span 2; }
+
+.streak-day-label {
+    font-size: 8.5px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.42);
+}
+
+.streak-day-reward {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12.5px;
+    font-weight: 900;
+    color: #ffffff;
+}
+
+.streak-day-star { font-size: 9.5px; opacity: 0.9; }
+
+.streak-day-check {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    font-size: 10px;
+    font-weight: 900;
+    color: #00ffa6;
+    text-shadow: 0 0 8px rgba(0, 255, 166, 0.7);
+}
+
+.streak-day.claimed {
+    background: rgba(0, 255, 166, 0.08);
+    border-color: rgba(0, 255, 166, 0.28);
+}
+
+.streak-day.claimed .streak-day-label { color: rgba(160, 255, 205, 0.7); }
+.streak-day.claimed .streak-day-reward { color: rgba(190, 255, 220, 0.85); }
+
+.streak-day.current {
+    background: linear-gradient(160deg, rgba(255, 140, 0, 0.24), rgba(168, 85, 247, 0.20));
+    border-color: rgba(255, 170, 60, 0.7);
+    animation: streak-current-pulse 2s ease-in-out infinite;
+}
+
+.streak-day.current .streak-day-label { color: rgba(255, 214, 160, 0.85); }
+
+.streak-day.current .streak-day-reward {
+    color: #ffd7a1;
+    text-shadow: 0 0 10px rgba(255, 160, 0, 0.6);
+}
+
+/* --- 5. Текст серии и большая кнопка получения награды --- */
+.streak-progress {
+    margin-top: 14px;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.btn-claim-streak {
+    display: block;
+    width: 100%;
+    margin-top: 14px;
+    padding: 15px 0;
+    border: none;
+    border-radius: 20px;
+    cursor: pointer;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: #1c0d00;
+    background: linear-gradient(135deg, #ffc46b 0%, #ff8c00 55%, #ff4d00 100%);
+    box-shadow: 0 10px 26px rgba(255, 120, 0, 0.35),
+                inset 0 1px 1px rgba(255, 255, 255, 0.55);
+    animation: streak-btn-glow 2.4s ease-in-out infinite;
+    transition: transform 0.1s ease, filter 0.2s ease, background 0.3s ease;
+}
+
+.btn-claim-streak:active { transform: scale(0.97); filter: brightness(115%); }
+
+/* Награда уже забрана сегодня — кнопка неактивна */
+.btn-claim-streak:disabled,
+.btn-claim-streak.claimed {
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.42);
+    box-shadow: none;
+    animation: none;
+    cursor: default;
+    filter: none;
+}
+
+/* --- 6. Праздничный тост после получения награды --- */
+.streak-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 128px;
+    z-index: 7000;
+    max-width: 90vw;
+    padding: 11px 20px;
+    border-radius: 18px;
+    background: rgba(20, 8, 32, 0.88);
+    border: 1px solid rgba(255, 140, 0, 0.4);
+    color: #ffe0b8;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
+    text-align: center;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 0 18px rgba(255, 140, 0, 0.3),
+                0 12px 30px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate(-50%, 18px);
+    transition: opacity 0.3s ease, transform 0.3s ease, visibility 0.3s ease;
+}
+
+.streak-toast.show {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+}
+
+/* --- 7. Анимации серии --- */
+@keyframes streak-fire-flicker {
+    0%   { transform: scale(1) rotate(-2deg); }
+    100% { transform: scale(1.12) rotate(3deg); }
+}
+
+@keyframes streak-badge-pulse {
+    0%, 100% { box-shadow: 0 0 10px rgba(255, 140, 0, 0.3), inset 0 1px 1px rgba(255, 255, 255, 0.08); }
+    50%      { box-shadow: 0 0 16px rgba(255, 140, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.12); }
+}
+
+@keyframes streak-badge-pulse-strong {
+    0%, 100% { box-shadow: 0 0 12px rgba(255, 140, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.1); }
+    50%      { box-shadow: 0 0 22px rgba(255, 160, 20, 0.75), inset 0 1px 1px rgba(255, 255, 255, 0.16); }
+}
+
+@keyframes streak-current-pulse {
+    0%, 100% { box-shadow: 0 0 16px rgba(255, 140, 0, 0.4), inset 0 1px 1px rgba(255, 255, 255, 0.2); }
+    50%      { box-shadow: 0 0 22px rgba(255, 160, 20, 0.65), inset 0 1px 1px rgba(255, 255, 255, 0.25); }
+}
+
+@keyframes streak-btn-glow {
+    0%, 100% { box-shadow: 0 10px 26px rgba(255, 120, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.55); }
+    50%      { box-shadow: 0 10px 32px rgba(255, 150, 20, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.65); }
+}
+
+/* --- 8. Мобильная адаптация --- */
+@media (max-width: 480px) {
+    .streak-live-badge {
+        margin-bottom: 10px;
+        font-size: 11px;
+        padding: 5px 12px;
+    }
+
+    .streak-modal-content { padding: 24px 16px 20px; }
+
+    #home-page-container .menu-card {
+        min-height: 88px;
+        padding: 16px 18px;
+    }
+
+    #home-page-container .menu-card-info h3 { font-size: 14px; }
+}

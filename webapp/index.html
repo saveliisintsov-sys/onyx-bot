@@ -53,6 +53,24 @@
         </div>
     </div>
 
+    <!-- Ежедневный бонус: сетка 7 дней + кнопка получения награды -->
+    <div id="streak-modal" class="streak-modal" onclick="closeStreakModal()">
+        <div class="streak-modal-content" onclick="event.stopPropagation()">
+            <div class="streak-modal-glow"></div>
+            <button class="btn-close-modal streak-close" onclick="closeStreakModal()" aria-label="Закрыть">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+            <div class="streak-header">
+                <div class="streak-fire-big">🔥</div>
+                <h3 class="streak-modal-title">Ежедневный бонус 🔥</h3>
+                <p class="streak-modal-sub">Заходи каждый день — награда растёт!</p>
+            </div>
+            <div id="streak-days-grid" class="streak-days-grid"></div>
+            <div class="streak-progress" id="streak-progress-text">Серия ещё не начата</div>
+            <button id="btn-claim-streak" class="btn-claim-streak" onclick="claimStreak()">ЗАБРАТЬ НАГРАДУ ⭐</button>
+        </div>
+    </div>
+
     <div class="app-container">
         <main class="content-viewport">
             
@@ -111,6 +129,15 @@
                                 <div id="roulette-timer" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; color: #8A2BE2; letter-spacing: -0.2px; font-variant-numeric: tabular-nums; margin-top: 2px; font-family: Syncopate, sans-serif; text-align: left; display: block;">Бесплатно!</div>
                             </div>
                             <img id="img-roulette" src="roulette.png?v=1.0.5" class="onyx-3d-asset" alt="Roulette">
+                        </div>
+
+                        <!-- Ежедневная серия (Daily Streak) -->
+                        <div class="menu-card streak-card" onclick="openStreakModal()">
+                            <div class="menu-card-info">
+                                <h3>ЕЖЕДНЕВНАЯ СЕРИЯ</h3>
+                                <p id="streak-card-sub">Заходи каждый день за Stars</p>
+                            </div>
+                            <div class="menu-card-icon">🔥</div>
                         </div>
 
                         <!-- Crash Card -->
@@ -221,6 +248,9 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Sub-LIVE Fire Badge: ежедневная серия (клик -> модалка награды) -->
+            <div id="streak-live-badge" class="streak-live-badge" onclick="openStreakModal()"><span class="fire-icon">🔥</span> <span id="streak-live-count">0</span> Дней серии</div>
 
             <!-- БЛОК 2 (Game Zone) - стили принудительно активированы -->
             <div class="reactor-space roulette-v2" style="display: flex !important; visibility: visible !important; flex-grow: 1; align-items: center; justify-content: center; width: 100%; overflow: hidden;">
