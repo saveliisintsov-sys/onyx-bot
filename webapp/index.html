@@ -140,6 +140,15 @@
                             <div class="menu-card-icon">🔥</div>
                         </div>
 
+                        <!-- Реферальная программа (Referrals) -->
+                        <div class="menu-card streak-card referral-card" onclick="openReferrals()">
+                            <div class="menu-card-info">
+                                <h3>ПРИГЛАСИ ДРУЗЕЙ</h3>
+                                <p id="referral-card-sub">+100 ⭐ за каждого друга</p>
+                            </div>
+                            <div class="menu-card-icon">🤝</div>
+                        </div>
+
                         <!-- Crash Card -->
                         <div class="onyx-card onyx-breathe">
                             <div class="onyx-outer">
@@ -182,6 +191,65 @@
                         </div>
                         <button class="btn-task-action" id="btn-ref-action" onclick="handleReferralAction()">Пригласить</button>
                     </div>
+                </div>
+            </div>
+
+            <!-- РЕФЕРАЛЬНАЯ ПРОГРАММА (Referrals Screen) -->
+            <div id="page-referrals" class="app-page">
+                <div class="page-title-block"><h2>ДРУЗЬЯ</h2></div>
+                <div class="referral-screen">
+                    <!-- Hero: суммарная статистика -->
+                    <div class="referral-hero">
+                        <div class="referral-hero-glow"></div>
+                        <div class="referral-hero-icon">🤝</div>
+                        <h3 class="referral-hero-title">Приглашай — зарабатывай</h3>
+                        <p class="referral-hero-sub">+100 ⭐ тебе и +50 ⭐ другу за каждого приглашённого</p>
+                        <div class="referral-hero-stats">
+                            <div class="referral-hero-stat">
+                                <span class="referral-hero-value" id="ref-total-friends">0</span>
+                                <span class="referral-hero-label">Друзей</span>
+                            </div>
+                            <div class="referral-hero-divider"></div>
+                            <div class="referral-hero-stat">
+                                <span class="referral-hero-value" id="ref-total-earned">0</span>
+                                <span class="referral-hero-label">Заработано ⭐</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Ссылка-приглашение -->
+                    <div class="referral-link-card">
+                        <div class="referral-link-label">ТВОЯ ССЫЛКА-ПРИГЛАШЕНИЕ</div>
+                        <div class="referral-invite-row">
+                            <input type="text" id="ref-link-input" class="referral-link-input" readonly
+                                   placeholder="Загрузка..." onclick="copyReferralLink()">
+                            <button class="btn-copy-link" id="btn-copy-link" onclick="copyReferralLink()">КОПИРОВАТЬ</button>
+                        </div>
+                        <button class="btn-share-link" id="btn-share-link" onclick="shareReferralLink()">
+                            ПОДЕЛИТЬСЯ С ДРУЗЬЯМИ ✈️
+                        </button>
+                    </div>
+
+                    <!-- Milestone: каждые 2 друга = бесплатный прокрут -->
+                    <div class="referral-milestone" id="ref-milestone">
+                        <div class="referral-milestone-info">
+                            <span class="referral-milestone-title" id="ref-milestone-title">Бонус за друзей</span>
+                            <span class="referral-milestone-sub" id="ref-milestone-sub">Пригласи 2 друзей — бесплатный прокрут</span>
+                        </div>
+                        <button class="btn-milestone-claim" id="btn-milestone-claim" onclick="claimReferralMilestone()" disabled>Забрать</button>
+                    </div>
+
+                    <!-- Список приглашённых друзей -->
+                    <div class="referral-friends-block">
+                        <div class="referral-friends-title">
+                            СПИСОК ДРУЗЕЙ <span id="ref-friends-count" class="ref-friends-badge">0</span>
+                        </div>
+                        <div id="ref-friends-list" class="referral-friends-list">
+                            <div class="referral-empty">Пока никого 😔<br>Пригласи первого друга — получи +100 ⭐</div>
+                        </div>
+                    </div>
+
+                    <button class="referral-back-btn" onclick="switchScreen('page-home')">← НА ГЛАВНУЮ</button>
                 </div>
             </div>
 

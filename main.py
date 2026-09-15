@@ -15,21 +15,29 @@ from aiogram.types import LabeledPrice
 
 # Импортируем роутер из нашего bot.py
 from bot import router as bot_router
-# Импортируем логику рулетки, донатов и ежедневной серии (streaks)
+# Импортируем логику рулетки, донатов, ежедневной серии (streaks) и рефералов
 from game_logic import (
+    REFERRAL_SHARE_TEXT,
+    ReferralError,
     SpinLimitError,
     StreakAlreadyClaimedError,
+    build_referral_link,
     claim_daily_streak,
+    claim_referral_milestone,
+    get_bot_username,
+    get_referral_stats,
     get_streak_state,
     get_user_inventory,
     handle_free_spin,
     handle_paid_spin,
+    process_referral,
     update_daily_streak,
 )
 # Импортируем модель пользователя и функцию чтения записи юзера
 from database import SessionLocal, User, get_db, init_db
 # Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
-from security import get_current_user
+# (+ расширенный контекст с проверенным start_param для реферальных эндпоинтов)
+from security import AuthContext, get_auth_context, get_current_user
 # Broadcast engine: ежечасные напоминания free spin + рассылка промо
 from broadcast_engine import broadcast_promo, start_scheduler
 
@@ -202,6 +210,207 @@ async def claim_streak(current_user_id: int = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail=e.message)
     except Exception as e:
         print(f"[STREAK CLAIM ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при получении награды")
+
+
+# ---------------------------------------------------------------------------
+# 4b. РЕФЕРАЛЬНАЯ ПРОГРАММА (Referral System)
+# ---------------------------------------------------------------------------
+# Типизированные схемы ответов (Pydantic v2) — контракт для фронтенда.
+# Вся бизнес-логика и анти-фрод живут в game_logic.py; эндпоинты ниже тонкие.
+
+
+class ReferralResult(BaseModel):
+    """Результат применения реферального кода при регистрации."""
+    referral_applied: bool
+    reason: str  # applied | no_code | invalid_code | already_referred | ...
+    welcome_bonus: float = 0.0
+    referrer_bonus: float = 0.0
+    referrer_id: int | None = None
+    is_new_user: bool = False
+
+
+class RegisterUserOut(BaseModel):
+    """Полный профиль игрока после регистрации/входа (единая точка правды)."""
+    id: int
+    username: str | None = None
+    photo_url: str | None = None
+    balance: float
+    streak_days: int = 0
+    can_claim_streak: bool = False
+    streak_rewards: list[int] = []
+    invite_count: int = 0
+    total_referral_earnings: float = 0.0
+    referrer_id: int | None = None
+
+
+class RegisterResponse(BaseModel):
+    """Ответ POST /api/auth/register."""
+    status: str = "success"
+    user: RegisterUserOut
+    referral: ReferralResult
+
+
+class ReferralFriendOut(BaseModel):
+    """Одна строка списка приглашённых друзей."""
+    user_id: int
+    display_name: str          # маскированный @username (privacy)
+    avatar_url: str | None = None
+    joined_at: str | None = None
+    earned_stars: float = 0.0  # сколько Stars этот друг принёс пригласившему
+
+
+class ReferralStatsResponse(BaseModel):
+    """Ответ GET /api/referrals/stats."""
+    status: str = "success"
+    user_id: int
+    total_invited: int
+    total_earned: float
+    friends: list[ReferralFriendOut] = []
+    milestones_claimed: int = 0
+    next_milestone_at: int = 0
+    friends_to_next_milestone: int = 0
+    can_claim_milestone: bool = False
+    referral_link: str
+    share_text: str
+    bot_username: str
+    referrer_id: int | None = None
+    welcome_bonus_received: bool = False
+
+
+class ReferralLinkResponse(BaseModel):
+    """Ответ GET /api/referral/link — ссылка готова к копированию/шарингу."""
+    status: str = "success"
+    referral_link: str
+    share_text: str
+    bot_username: str
+
+
+class MilestoneClaimResponse(BaseModel):
+    """Ответ POST /api/referrals/claim-milestone."""
+    status: str = "success"
+    free_spin_granted: bool
+    milestone_index: int
+    milestones_claimed: int
+    total_invited: int
+    next_milestone_at: int
+
+
+@app.post("/api/auth/register", response_model=RegisterResponse)
+@app.post("/auth/register", response_model=RegisterResponse)  # Алиас: nginx /api/* -> backend/*
+async def auth_register(ctx: AuthContext = Depends(get_auth_context)):
+    """Регистрация/вход игрока + применение реферального кода приглашения.
+
+    БЕЗОПАСНОСТЬ (anti-fraud):
+      * user_id берётся из ПОДПИСАННОГО initData (get_auth_context), а не из
+        тела запроса — подменить личность невозможно;
+      * реферальный код (start_param) тоже берётся из подписанного initData.
+        Значение из `Telegram.WebApp.initDataUnsafe.start_param`, которое
+        обычно присылают клиенты, НЕ используется: его может подставить любой
+        злоумышленник, открыв DevTools. Подпись initData (HMAC-SHA256 от
+        BOT_TOKEN) делает такой подлог невозможным;
+      * остальные проверки (self-referral, повторная привязка, существование
+        реферера, окно атрибуции, атомарность) — в game_logic.process_referral;
+      * начисление идемпотентно: повторный вызов с тем же кодом вернёт
+        reason='already_referred' и НЕ начислит бонусы второй раз.
+
+    Возвращает профиль игрока (баланс, серия, реферальные поля) и результат
+    применения реферального кода.
+    """
+    try:
+        # process_referral — синхронная работа с БД: уводим в отдельный поток,
+        # чтобы не блокировать event loop (как в /api/spin/*).
+        referral = await asyncio.to_thread(
+            process_referral,
+            ctx.user_id,
+            ctx.start_param,
+            ctx.username,
+            ctx.photo_url,
+        )
+        # Дополняем профиль актуальными данными (баланс + daily streak).
+        user_data = await asyncio.to_thread(_get_user_record, ctx.user_id)
+        referral_user = referral.get("user") or {}
+
+        return {
+            "status": "success",
+            "user": {
+                **user_data,
+                "photo_url": referral_user.get("photo_url"),
+                "invite_count": referral_user.get("invite_count", 0),
+                "total_referral_earnings": referral_user.get("total_referral_earnings", 0.0),
+                "referrer_id": referral_user.get("referrer_id"),
+            },
+            "referral": {
+                "referral_applied": referral.get("referral_applied", False),
+                "reason": referral.get("reason", "no_code"),
+                "welcome_bonus": referral.get("welcome_bonus", 0.0),
+                "referrer_bonus": referral.get("referrer_bonus", 0.0),
+                "referrer_id": referral.get("referrer_id"),
+                "is_new_user": referral.get("is_new_user", False),
+            },
+        }
+    except Exception as e:
+        print(f"[AUTH REGISTER ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при регистрации игрока")
+
+
+@app.get("/api/referrals/stats", response_model=ReferralStatsResponse)
+@app.get("/referrals/stats", response_model=ReferralStatsResponse)  # Алиас: nginx /api/* -> backend/*
+async def referral_stats(current_user_id: int = Depends(get_current_user)):
+    """Статистика реферальной программы игрока.
+
+    Отдаёт: количество приглашённых друзей, заработанные Stars, список друзей
+    (маскированный username, аватар, дата присоединения, доход), прогресс
+    реферального milestone и персональную ссылку для приглашения.
+
+    АНТИ-ФРОД: статистику отдаём ТОЛЬКО по user_id из подписанного initData —
+    чужую реферальную базу через параметры запроса получить нельзя.
+    """
+    try:
+        stats = await asyncio.to_thread(get_referral_stats, current_user_id)
+        return {"status": "success", **stats}
+    except Exception as e:
+        print(f"[REFERRAL STATS API ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при получении статистики")
+
+
+@app.get("/api/referral/link", response_model=ReferralLinkResponse)
+@app.get("/api/referrals/link", response_model=ReferralLinkResponse)
+@app.get("/referral/link", response_model=ReferralLinkResponse)  # Алиас: nginx /api/* -> backend/*
+async def referral_link(current_user_id: int = Depends(get_current_user)):
+    """Персональная реферальная ссылка + текст для шаринга.
+
+    Ссылка формируется ТОЛЬКО на сервере и по проверенному user_id:
+    https://t.me/<bot>/app?startapp=ref_<user_id>
+    (Telegram передаст ref-код в подписанном initData приглашённого).
+    """
+    try:
+        return {
+            "status": "success",
+            "referral_link": await asyncio.to_thread(build_referral_link, current_user_id),
+            "share_text": REFERRAL_SHARE_TEXT,
+            "bot_username": get_bot_username(),
+        }
+    except Exception as e:
+        print(f"[REFERRAL LINK API ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при генерации ссылки")
+
+
+@app.post("/api/referrals/claim-milestone", response_model=MilestoneClaimResponse)
+@app.post("/api/referral/claim-milestone", response_model=MilestoneClaimResponse)
+@app.post("/referrals/claim-milestone", response_model=MilestoneClaimResponse)
+async def referral_claim_milestone(current_user_id: int = Depends(get_current_user)):
+    """Забирает награду за реферальный порог (каждые 2 друга = бесплатный прокрут).
+
+    АНТИ-ФРОД: порог проверяется на сервере по фактически привязанным друзьям;
+    каждый milestone одноразовый (UNIQUE(referred_id, reward_type) в БД).
+    """
+    try:
+        return await asyncio.to_thread(claim_referral_milestone, current_user_id)
+    except ReferralError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[REFERRAL MILESTONE API ERROR] {e}")
         raise HTTPException(status_code=500, detail="Ошибка сервера при получении награды")
 
 

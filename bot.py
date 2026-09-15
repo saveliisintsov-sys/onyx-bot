@@ -6,12 +6,13 @@
 
 import asyncio
 import logging
+import os
 
 from aiogram import F, Router, types
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, WebAppInfo
-from database import SessionLocal, User
-from game_logic import process_donation
+from database import SessionLocal, User, set_pending_referrer
+from game_logic import parse_referral_code, process_donation
 
 router = Router()
 
@@ -41,8 +42,38 @@ def get_or_create_user(user_id: int, username: str):
         db.close()
 # --------------------------------------
 
+# @username бота для deep-link (env BOT_USERNAME, без '@').
+BOT_USERNAME = (os.getenv('BOT_USERNAME') or 'GameOnyx_bot').strip().lstrip('@')
+
 @router.message(Command('start'))
-async def cmd_start(message: types.Message):
+async def cmd_start(message: types.Message, command: CommandObject = None):
+    # ============================================================
+    # РЕФЕРАЛЬНЫЙ DEEP-LINK: /start ref_<telegram_id>
+    # Ссылка вида https://t.me/<bot>?start=ref_123456789 попадает
+    # сюда как command.args. Бот — ДОВЕРЕННЫЙ канал: апдейт подписан
+    # самим Telegram, поэтому ID реферера можно сохранить сразу.
+    # Фактическая привязка и начисление бонусов произойдут позже —
+    # в game_logic.process_referral, когда игрок откроет Mini App
+    # и пройдёт проверку подписи initData (анти-фрод).
+    # ============================================================
+    referrer_id = None
+    if command and command.args:
+        referrer_id = parse_referral_code(command.args)
+        if referrer_id is not None and referrer_id == message.from_user.id:
+            # АНТИ-ФРОД: self-referral через своего же бота — отклоняем сразу.
+            logger.warning('[REFERRAL] self-referral по /start: user=%s', message.from_user.id)
+            referrer_id = None
+        if referrer_id is not None:
+            # set_pending_referrer (database.py) НЕ перезаписывает уже
+            # существующий referrer_id/pending_referrer_id — первый валидный
+            # deep-link считается единственным источником приглашения.
+            stored = await asyncio.to_thread(
+                set_pending_referrer, message.from_user.id, referrer_id
+            )
+            if stored:
+                logger.info('[REFERRAL] pending_referrer=%s сохранён для user=%s',
+                            referrer_id, message.from_user.id)
+
     # Безопасно вызываем синхронную БД в отдельном потоке
     await asyncio.to_thread(
         get_or_create_user, 
@@ -54,23 +85,42 @@ async def cmd_start(message: types.Message):
     # чтобы Mini App открывалась по https:// и не ловила Mixed Content.
     web_app_url = 'https://onyxgame.site/'
 
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text='🎮 Играть в Onyx', web_app=WebAppInfo(url=web_app_url)
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text='⭐ Купить звезды', callback_data='buy_stars'
-                )
-            ],
-        ]
-    )
+    keyboard_buttons = [[
+        InlineKeyboardButton(
+            text='🎮 Играть в Onyx', web_app=WebAppInfo(url=web_app_url)
+        )
+    ]]
+
+    if referrer_id is not None:
+        # Deep-link кнопка: t.me/<bot>/app?startapp=ref_<id>. Telegram положит
+        # ref-код в ПОДПИСАННЫЙ initData приглашённого (start_param) —
+        # единственный канал, который сервер считает доверенным для атрибуции.
+        referral_launch_url = (
+            f'https://t.me/{BOT_USERNAME}/app?startapp=ref_{referrer_id}'
+        )
+        keyboard_buttons.append([
+            InlineKeyboardButton(
+                text='🎁 Активировать приглашение +50⭐', url=referral_launch_url
+            )
+        ])
+
+    keyboard_buttons.append([
+        InlineKeyboardButton(
+            text='⭐ Купить звезды', callback_data='buy_stars'
+        )
+    ])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=keyboard_buttons)
+
+    welcome_text = 'Добро пожаловать в Onyx! Нажмите кнопку ниже, чтобы запустить игру.'
+    if referrer_id is not None:
+        welcome_text = (
+            '🎉 Добро пожаловать в Onyx!\n\n'
+            'Вы приглашены другом — откройте игру по кнопке ниже, чтобы\n'
+            'получить приветственный бонус +50 ⭐.'
+        )
 
     await message.answer(
-        'Добро пожаловать в Onyx! Нажмите кнопку ниже, чтобы запустить игру.',
+        welcome_text,
         reply_markup=keyboard,
     )
 

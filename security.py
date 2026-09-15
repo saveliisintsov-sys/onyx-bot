@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote
 
 from fastapi import Depends, Header, HTTPException
@@ -155,6 +156,51 @@ def extract_user_id(data: dict) -> int:
         raise ValueError("Некорректный user id")
 
 
+def extract_user_profile(data: dict) -> dict:
+    """Профиль пользователя из ПОДПИСАННОГО initData: username / photo_url.
+
+    Значения берутся только из подписанной части initData, поэтому их нельзя
+    подделать, отправив произвольный JSON в теле запроса.
+    """
+    profile = {"username": None, "photo_url": None}
+    user_raw = data.get("user")
+    if not user_raw:
+        return profile
+    try:
+        user = json.loads(user_raw)
+    except (TypeError, json.JSONDecodeError):
+        return profile
+    if isinstance(user, dict):
+        username = user.get("username")
+        if isinstance(username, str) and username.strip():
+            profile["username"] = username.strip().lstrip("@")
+        photo_url = user.get("photo_url")
+        if isinstance(photo_url, str) and photo_url.startswith("http"):
+            profile["photo_url"] = photo_url
+    return profile
+
+
+def extract_start_param(data: dict) -> str | None:
+    """Достаёт start_param из ПОДПИСАННОГО initData (реферальный код).
+
+    АНТИ-ФРОД (почему именно так, а не через initDataUnsafe):
+      `Telegram.WebApp.initDataUnsafe.start_param` живёт на клиенте и
+      полностью управляется страницей — злоумышленник может подставить любой
+      код пригласившего. Значение `start_param` внутри строки initData
+      защищено HMAC-SHA256 (ключ выводится из BOT_TOKEN), поэтому подделать
+      его без знания токена невозможно. Здесь мы читаем уже ВАЛИДИРОВАННЫЕ
+      данные (validate_init_data отработал ранее), т.е. доверяем только тому,
+      что реально передал Telegram.
+
+    Возвращает код приглашения (напр. 'ref_123456789') или None.
+    """
+    raw = data.get("start_param")
+    if raw is None:
+        return None
+    value = str(raw).strip()
+    return value or None
+
+
 def get_bot_token() -> str:
     """Возвращает BOT_TOKEN из окружения. Секрет чтется ТОЛЬКО из os.getenv."""
     token = os.getenv("BOT_TOKEN")
@@ -164,6 +210,75 @@ def get_bot_token() -> str:
             detail="BOT_TOKEN не задан в окружении сервера",
         )
     return token
+
+
+def _extract_init_data(x_telegram_init_data: str | None,
+                       authorization: str | None) -> tuple[str, str]:
+    """Общий разбор заголовков авторизации: возвращает (initData, source).
+
+    Единая точка для ВСЕХ зависимостей (get_current_user / get_auth_context),
+    чтобы логика iOS-фолбэка не дублировалась и не расходилась между
+    эндпоинтами.
+    """
+    init_data = x_telegram_init_data or ""
+    source = "header"
+
+    # Fallback: берём initData из Authorization (tma/bearer или просто строка).
+    if not init_data and authorization:
+        source = "authorization"
+        if authorization.lower().startswith("tma "):
+            init_data = authorization[4:].strip()
+        elif authorization.lower().startswith("bearer "):
+            init_data = authorization[7:].strip()
+        else:
+            init_data = authorization.strip()
+
+    return init_data, source
+
+
+def _authenticate(x_telegram_init_data: str | None,
+                  authorization: str | None,
+                  bot_token: str) -> tuple[int, dict]:
+    """Единая проверка подписи initData: -> (user_id, подписанные данные).
+
+    Все реферальные проверки (в т.ч. start_param) обязаны опираться на
+    результат ЭТОЙ функции: только здесь данные считаются доверенными.
+    """
+    init_data, source = _extract_init_data(x_telegram_init_data, authorization)
+
+    if not init_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Отсутствует заголовок X-Telegram-Init-Data (или Authorization: tma ...)",
+        )
+
+    try:
+        data = validate_init_data(init_data, bot_token)
+        user_id = extract_user_id(data)
+        logger.info("Аутентификация успешна: user_id=%s (source=%s)", user_id, source)
+        return user_id, data
+    except ValueError as exc:
+        # Не логируем сам initData (это подписанный токен), только причину.
+        logger.error("Аутентификация отклонена (source=%s): %s", source, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    """Доверенный контекст игрока, извлечённый из подписанного initData.
+
+    Поля НЕ приходят из тела запроса — их нельзя подделать:
+      user_id     — кто именно делает запрос;
+      start_param — реферальный код запуска Mini App (напр. 'ref_123456789');
+      username    — @username без '@' (для маскированного отображения);
+      photo_url   — аватар Telegram (для списка приглашённых друзей).
+    """
+    user_id: int
+    start_param: str | None = None
+    username: str | None = None
+    photo_url: str | None = None
 
 
 def get_current_user(
@@ -183,33 +298,26 @@ def get_current_user(
       Это закрывает случай, когда iOS-WebView по какой-то причине отбрасывает
       кастомный заголовок X-Telegram-Init-Data, но передаёт Authorization.
     """
-    init_data = x_telegram_init_data or ""
-    source = "header"
+    user_id, _ = _authenticate(x_telegram_init_data, authorization, bot_token)
+    return user_id
 
-    # Fallback: берём initData из Authorization (tma/bearer или просто строка).
-    if not init_data and authorization:
-        source = "authorization"
-        if authorization.lower().startswith("tma "):
-            init_data = authorization[4:].strip()
-        elif authorization.lower().startswith("bearer "):
-            init_data = authorization[7:].strip()
-        else:
-            init_data = authorization.strip()
 
-    if not init_data:
-        raise HTTPException(
-            status_code=401,
-            detail="Отсутствует заголовок X-Telegram-Init-Data (или Authorization: tma ...)",
-        )
+def get_auth_context(
+        x_telegram_init_data: str | None = Header(None, alias="X-Telegram-Init-Data"),
+        authorization: str | None = Header(None, alias="Authorization"),
+        bot_token: str = Depends(get_bot_token),
+) -> AuthContext:
+    """FastAPI-зависимость для реферальных эндпоинтов.
 
-    try:
-        data = validate_init_data(init_data, bot_token)
-        user_id = extract_user_id(data)
-        logger.info("Аутентификация успешна: user_id=%s (source=%s)", user_id, source)
-        return user_id
-    except ValueError as exc:
-        # Не логируем сам initData (это подписанный токен), только причину.
-        logger.error("Аутентификация отклонена (source=%s): %s", source, exc)
-        raise HTTPException(status_code=400, detail=str(exc))
-    except HTTPException:
-        raise
+    Возвращает AuthContext: user_id + start_param + профиль, причём
+    start_param берётся из ПОДПИСАННОГО initData (анти-фрод), а не из
+    клиентского initDataUnsafe или тела запроса.
+    """
+    user_id, data = _authenticate(x_telegram_init_data, authorization, bot_token)
+    profile = extract_user_profile(data)
+    return AuthContext(
+        user_id=user_id,
+        start_param=extract_start_param(data),
+        username=profile["username"],
+        photo_url=profile["photo_url"],
+    )

@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    UniqueConstraint,
     create_engine,
     event,
     inspect,
@@ -32,8 +33,26 @@ class User(Base):
 
     id = Column(BigInteger, primary_key=True)  # Telegram ID
     username = Column(String, nullable=True)
+    photo_url = Column(String, nullable=True)  # Аватар из Telegram (используется в списке рефералов)
     balance = Column(Float, nullable=False, default=0.0)  # Баланс Stars (новый пользователь получает строго 0)
-    invite_count = Column(Integer, default=0)  # Счетчик рефералов
+    invite_count = Column(Integer, default=0)  # Счётчик УСПЕШНЫХ приглашений (+1 за каждого реального друга)
+    # --- Referral System (реферальная программа) ---
+    # referrer_id — кто пригласил пользователя. NULL = органический трафик.
+    # ВАЖНО: значение ФИКСИРУЕТСЯ один раз и никогда не перезаписывается
+    # (иначе игрок мог бы «перепривязаться» к более щедрому рефереру).
+    referrer_id = Column(BigInteger, ForeignKey('users.id'), nullable=True, index=True)
+    # pending_referrer_id — реферер, пришедший из deep-link бота (/start ref_123),
+    # когда пользователь ещё не открыл Mini App. Доверенный источник: обновление
+    # от Telegram-бота подписано самим Telegram, а не прислано клиентом.
+    pending_referrer_id = Column(BigInteger, nullable=True)
+    # total_referral_earnings — сколько Stars пользователь заработал на рефералах.
+    total_referral_earnings = Column(Float, nullable=False, default=0.0)
+    # referral_rewarded_at — когда за ЭТОГО пользователя выплачен бонус рефереру
+    # (аудит + быстрая защита от повторной выплаты).
+    referral_rewarded_at = Column(DateTime, nullable=True)
+    # referral_milestones_claimed — сколько раз забран реферальный milestone
+    # (каждые REFERRAL_MILESTONE_STEP друзей = бесплатный прокрут).
+    referral_milestones_claimed = Column(Integer, nullable=False, default=0)
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
     # --- Daily Streaks (ежедневная серия входов) ---
@@ -85,6 +104,41 @@ class UserInventoryItem(Base):
     stars_value = Column(Float, nullable=False, default=0.0)  # Стоимость NFT в Stars
     acquired_at = Column(DateTime, nullable=False,
                          default=datetime.datetime.utcnow)  # Дата получения NFT
+
+
+class ReferralTransaction(Base):
+    """История реферальных начислений (прозрачная выписка по реферальной программе).
+
+    Каждая запись — одно начисление Stars, связанное с конкретной парой
+    (referrer_id, referred_id):
+
+      reward_type = 'referrer_bonus'    — бонус тому, кто пригласил (+100 ⭐);
+      reward_type = 'referral_welcome'  — приветственный бонус приглашённому (+50 ⭐);
+      reward_type = 'milestone'         — бонус за достижение реферального порога.
+
+    АНТИ-ФРОД (ключевой механизм):
+      ВНИМАНИЕ! По (referred_id, reward_type) стоит UNIQUE-ограничение.
+      Это последний рубеж защиты на уровне самой БД: даже если два
+      параллельных запроса одновременно попытаются обработать один и тот же
+      реферальный код, вторая вставка упадёт с IntegrityError и транзакция
+      откатится. Так двойное начисление невозможно ни при гонке потоков,
+      ни при повторном вызове API с тем же кодом.
+    """
+    __tablename__ = 'referral_transactions'
+    # UNIQUE(referred_id, reward_type): за одного приглашённого пользователя
+    # каждый тип награды может быть выплачен СТРОГО один раз.
+    __table_args__ = (
+        UniqueConstraint('referred_id', 'reward_type',
+                         name='uq_referral_referred_type'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    referrer_id = Column(BigInteger, ForeignKey('users.id'), index=True, nullable=False)  # Кто получил бонус
+    referred_id = Column(BigInteger, ForeignKey('users.id'), index=True, nullable=False)  # За кого начислено
+    amount = Column(Float, nullable=False, default=0.0)  # Сумма в Stars
+    reward_type = Column(String, nullable=False)  # Тип награды (см. docstring)
+    created_at = Column(DateTime, nullable=False, index=True,
+                        default=datetime.datetime.utcnow)  # Момент начисления
 
 
 # --- ГЛАВНОЕ ИСПРАВЛЕНИЕ ---
@@ -227,6 +281,74 @@ def _migrate_existing_tables():
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.last_streak_date')
 
+            # --- Referral System (реферальная программа) ---
+            # Каждая колонка добавляется ТОЛЬКО если её нет -> миграция безопасна
+            # и идемпотентна, данные существующих игроков не теряются.
+            if 'referrer_id' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN referrer_id BIGINT"))
+                    # Индекс ускоряет «мои рефералы» и агрегаты статистики.
+                    # NOTE (SQLite): ограничение FK через ALTER TABLE ADD COLUMN
+                    # добавить нельзя — на существующих БД это просто BIGINT-колонка
+                    # (целостность гарантируется кодом + UNIQUE в referral_transactions).
+                    conn.execute(text(
+                        "CREATE INDEX IF NOT EXISTS ix_users_referrer_id ON users (referrer_id)"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.referrer_id (+ индекс)')
+
+            if 'pending_referrer_id' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN pending_referrer_id BIGINT"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.pending_referrer_id')
+
+            if 'total_referral_earnings' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE users ADD COLUMN total_referral_earnings FLOAT DEFAULT 0.0"
+                    ))
+                    # Бэкфилл: у старых пользователей значение NULL -> 0.0,
+                    # чтобы арифметика начислений не падала на None.
+                    conn.execute(text(
+                        "UPDATE users SET total_referral_earnings = 0.0 "
+                        "WHERE total_referral_earnings IS NULL"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.total_referral_earnings')
+
+            if 'referral_rewarded_at' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(
+                        f"ALTER TABLE users ADD COLUMN referral_rewarded_at {col_type}"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.referral_rewarded_at')
+
+            if 'referral_milestones_claimed' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE users ADD COLUMN referral_milestones_claimed INTEGER DEFAULT 0"
+                    ))
+                    conn.execute(text(
+                        "UPDATE users SET referral_milestones_claimed = 0 "
+                        "WHERE referral_milestones_claimed IS NULL"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.referral_milestones_claimed')
+
+            if 'photo_url' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN photo_url VARCHAR"))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.photo_url')
+
+        # 0b. Таблица истории реферальных начислений.
+        #     create_all создаёт её для новых БД; для существующих — явная страховка.
+        if 'referral_transactions' not in inspector.get_table_names():
+            Base.metadata.create_all(engine, tables=[ReferralTransaction.__table__])
+            print('[DB MIGRATION] Создана таблица referral_transactions')
+
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():
             columns = {c['name'] for c in inspector.get_columns('jackpot_pool')}
@@ -286,6 +408,75 @@ def _migrate_existing_tables():
 
 
 # --- Функции работы с рефералами ---
+
+def get_user_by_id(user_id: int) -> dict | None:
+    """Снапшот пользователя (безопасный словарь, а не detached ORM-объект).
+
+    Используется ботом и вспомогательными задачами, которым нужны поля
+    реферальной программы, но не нужна сессия SQLAlchemy.
+    """
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=user_id).first()
+        if not user:
+            return None
+        return {
+            'id': user.id,
+            'username': user.username,
+            'photo_url': user.photo_url,
+            'balance': float(user.balance or 0.0),
+            'invite_count': int(user.invite_count or 0),
+            'referrer_id': user.referrer_id,
+            'pending_referrer_id': user.pending_referrer_id,
+            'total_referral_earnings': float(user.total_referral_earnings or 0.0),
+        }
+    except Exception as e:
+        print(f'[DB ERROR] get_user_by_id: {e}')
+        return None
+    finally:
+        db.close()
+
+
+def set_pending_referrer(user_id: int, referrer_id: int) -> bool:
+    """Запоминает реферера, пришедшего из deep-link бота (/start ref_<id>).
+
+    Вызывается ТОЛЬКО из обработчика Telegram-бота, т.е. из доверенного
+    источника (обновление подписано самим Telegram). Фактическая привязка и
+    начисление бонусов происходят позже — в game_logic.process_referral,
+    когда игрок откроет Mini App и пройдёт проверку initData.
+
+    Анти-фрод:
+      - self-referral отсекается сразу (user_id == referrer_id);
+      - если referrer_id уже зафиксирован, значение НЕ перезаписывается
+        (нельзя «переехать» к другому рефереру);
+      - если pending_referrer_id уже стоит, он тоже не меняется — первый
+        валидный deep-link считается единственным источником приглашения.
+    """
+    if not referrer_id or int(referrer_id) == int(user_id):
+        return False
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=user_id).first()
+        if not user:
+            user = User(id=user_id)
+            db.add(user)
+            db.flush()
+
+        if user.referrer_id is not None or user.pending_referrer_id is not None:
+            return False  # уже привязан (или уже ждёт привязки) — не перезаписываем
+
+        user.pending_referrer_id = int(referrer_id)
+        db.commit()
+        print(f'[DB REFERRAL] user={user_id} pending_referrer={referrer_id} сохранён из deep-link бота')
+        return True
+    except Exception as e:
+        db.rollback()
+        print(f'[DB ERROR] set_pending_referrer: {e}')
+        return False
+    finally:
+        db.close()
+
 
 def get_invite_count(user_id: int) -> int:
     """Получить количество приглашенных друзей."""

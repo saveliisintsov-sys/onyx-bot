@@ -14,10 +14,21 @@ API всегда возвращает точное количество: { statu
 в user_inventory, а копилка обнуляется и получает новую случайную цель (target_amount).
 """
 
+import os
 import random
 from datetime import date, datetime, timedelta
 
-from database import JackpotPool, Session, SessionLocal, User, UserInventoryItem
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+
+from database import (
+    JackpotPool,
+    ReferralTransaction,
+    Session,
+    SessionLocal,
+    User,
+    UserInventoryItem,
+)
 
 
 def _log(msg):
@@ -580,5 +591,478 @@ def claim_daily_streak(user_id: int) -> dict:
         db.rollback()
         _log(f'[STREAK ERROR] {e}')
         raise
+    finally:
+        db.close()
+
+
+# ============================================================
+# REFERRAL SYSTEM (реферальная программа)
+# ============================================================
+# Слои ответственности:
+#   database.py   — модели (User.referrer_id, ReferralTransaction) и миграции;
+#   game_logic.py — бизнес-правила и анти-фрод (этот блок);
+#   main.py       — HTTP-эндпоинты (тонкие обёртки, вся логика здесь);
+#   bot.py        — deep-link /start ref_<id> (доверенный источник кода).
+#
+# ЕДИНЫЙ принцип безопасности: user_id и реферальный код НИКОГДА не берутся
+# из тела запроса или из клиентского initDataUnsafe — только из подписанного
+# initData (см. security.AuthContext).
+
+REFERRER_BONUS = 100.0           # +100 ⭐ пригласившему за реального друга
+REFERRED_WELCOME_BONUS = 50.0    # +50 ⭐ приветственный бонус новичку
+REFERRAL_MILESTONE_STEP = 2      # каждые 2 друга -> бесплатный прокрут (free spin)
+REFERRAL_FRIENDS_LIMIT = 100     # максимум друзей в ответе /api/referrals/stats
+# Анти-фрод: «ретро-привязка» старого аккаунта к чужой ссылке запрещена.
+# Атрибуция возможна только для новых аккаунтов или аккаунтов, созданных
+# не позднее N дней назад (защита от накрутки бонусов задним числом).
+REFERRAL_ATTRIBUTION_WINDOW_DAYS = 7
+
+REFERRAL_BOT_USERNAME_DEFAULT = 'GameOnyx_bot'
+
+# Текст для кнопки «Поделиться» (копируется в буфер Telegram-шаринга).
+REFERRAL_SHARE_TEXT = (
+    '🔥 Onyx — рулетка с NFT-подарками и Telegram Stars!\n'
+    '🎁 Новичку +50 ⭐ сразу после запуска.\n'
+    'Заходи и выбивай редкие артефакты:'
+)
+
+
+class ReferralError(Exception):
+    """Ошибка бизнес-логики реферальной программы.
+
+    Перехватывается на уровне эндпоинта и превращается в 400 Bad Request
+    с человекочитаемым сообщением (по образцу SpinLimitError).
+    """
+
+    def __init__(self, message: str, code: str = 'referral_error'):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+def get_bot_username() -> str:
+    """@username бота для генерации deep-link (env BOT_USERNAME, без '@')."""
+    return (os.getenv('BOT_USERNAME') or REFERRAL_BOT_USERNAME_DEFAULT).strip().lstrip('@')
+
+
+def build_referral_link(user_id: int) -> str:
+    """Персональная реферальная ссылка вида:
+        https://t.me/GameOnyx_bot/app?startapp=ref_123456789
+
+    Почему именно direct-link Mini App (`/app?startapp=`):
+      Telegram положит значение 'ref_123456789' в ПОДПИСАННЫЙ initData
+      (start_param). Это единственный канал, который сервер считает
+      доверенным — подделать его без BOT_TOKEN невозможно.
+    """
+    return f'https://t.me/{get_bot_username()}/app?startapp=ref_{int(user_id)}'
+
+
+def parse_referral_code(start_param: str | None) -> int | None:
+    """Разбирает реферальный код в Telegram ID пригласившего.
+
+    Поддерживаемые форматы: 'ref_123456789', 'REF_123', '123456789'.
+    Возвращает None, если код невалиден (мусор/подделка/отрицательный id).
+    """
+    if not start_param:
+        return None
+
+    code = str(start_param).strip()
+    if not code:
+        return None
+
+    if code.lower().startswith('ref_'):
+        code = code[4:]
+
+    if not code.isdigit():
+        return None
+    if len(code) > 15:      # Telegram ID не бывает длиннее 15 цифр
+        return None
+
+    referrer_id = int(code)
+    return referrer_id if referrer_id > 0 else None
+
+
+def mask_username(username: str | None, user_id: int) -> str:
+    """Маскирует имя друга для списка приглашённых (приватность).
+
+    'saveliy' -> 'sa***y', 'ab' -> 'a***', без username -> 'Игрок #123456'.
+    """
+    if not username:
+        return f'Игрок #{user_id}'
+
+    name = str(username).strip()
+    if len(name) <= 2:
+        return name[:1] + '***'
+    if len(name) <= 4:
+        return name[:1] + '***' + name[-1]
+    return name[:2] + '*' * min(len(name) - 3, 4) + name[-1]
+
+
+def _get_user_payload(user: User) -> dict:
+    """Снапшот публичных полей игрока для ответа API."""
+    return {
+        'id': int(user.id),
+        'username': user.username,
+        'photo_url': user.photo_url,
+        'balance': round(float(user.balance or 0.0), 2),
+        'invite_count': int(user.invite_count or 0),
+        'total_referral_earnings': round(float(user.total_referral_earnings or 0.0), 2),
+        'referrer_id': user.referrer_id,
+        'referral_milestones_claimed': int(user.referral_milestones_claimed or 0),
+    }
+
+
+def _attribution_window_ok(created_at) -> bool:
+    """АНТИ-ФРОД: разрешена ли атрибуция для НЕ нового аккаунта.
+
+    «Ретро-привязка» допускается только для аккаунтов, созданных не позднее
+    REFERRAL_ATTRIBUTION_WINDOW_DAYS дней назад. Это закрывает схему, когда
+    давно существующий аккаунт спустя месяцы открывает чужую ссылку и
+    начисляет бонус задним числом.
+    """
+    if created_at is None:
+        return True  # нет даты (legacy-записи) -> не блокируем
+    try:
+        return (datetime.utcnow() - created_at) <= timedelta(days=REFERRAL_ATTRIBUTION_WINDOW_DAYS)
+    except TypeError:
+        return True
+
+
+def _referral_welcome_already_paid(db: Session, user_id: int) -> bool:
+    """АНТИ-ФРОД: выплачивался ли уже приветственный бонус за этого игрока.
+
+    Двойная страховка поверх UNIQUE-ограничения referral_transactions —
+    позволяет вернуть понятный ответ вместо IntegrityError.
+    """
+    return db.query(ReferralTransaction).filter_by(
+        referred_id=int(user_id), reward_type='referral_welcome'
+    ).first() is not None
+
+
+def _apply_referral_award(db: Session, user: User, referrer: User,
+                          referrer_id: int, user_id: int) -> None:
+    """Начисляет бонусы ОБОИМ сторонам и пишет историю (в одной транзакции).
+
+    Вызывается только после ВСЕХ анти-фрод проверок процесса process_referral.
+    Всё изменение балансов происходит здесь и коммитится вызывающим кодом —
+    либо применяется целиком, либо (при ошибке/гонке) откатывается целиком.
+    """
+    now = datetime.utcnow()
+
+    # Приглашённый: приветственный бонус + фиксация пригласившего.
+    user.balance = float(user.balance or 0.0) + REFERRED_WELCOME_BONUS
+    user.referrer_id = referrer_id
+    user.referral_rewarded_at = now
+    user.pending_referrer_id = None  # код «израсходован» — повторно не применится
+
+    # Пригласивший: бонус, накопительная статистика и счётчик друзей.
+    referrer.balance = float(referrer.balance or 0.0) + REFERRER_BONUS
+    referrer.total_referral_earnings = (
+        float(referrer.total_referral_earnings or 0.0) + REFERRER_BONUS
+    )
+    referrer.invite_count = int(referrer.invite_count or 0) + 1
+
+    # Прозрачная история: две записи в referral_transactions.
+    db.add(ReferralTransaction(
+        referrer_id=referrer_id, referred_id=user_id,
+        amount=REFERRER_BONUS, reward_type='referrer_bonus', created_at=now,
+    ))
+    db.add(ReferralTransaction(
+        referrer_id=referrer_id, referred_id=user_id,
+        amount=REFERRED_WELCOME_BONUS, reward_type='referral_welcome', created_at=now,
+    ))
+
+
+def process_referral(user_id: int,
+                     start_param: str | None = None,
+                     username: str | None = None,
+                     photo_url: str | None = None) -> dict:
+    """Регистрирует/обновляет игрока и применяет реферальный код приглашения.
+
+    Вызывается из POST /api/auth/register сразу после проверки подписи initData.
+    Начисляет бонусы ОБОИМ (+100 ⭐ пригласившему, +50 ⭐ приглашённому) и
+    пишет две записи в referral_transactions (прозрачная история).
+
+    АНТИ-ФРОД: см. подробные комментарии по ходу кода + блок REFERRAL SYSTEM выше.
+
+    Возвращает: {'referral_applied', 'reason', 'welcome_bonus', 'referrer_bonus',
+                 'referrer_id', 'is_new_user', 'user'}
+    """
+    db = SessionLocal()
+    try:
+        # SELECT ... FOR UPDATE на PostgreSQL сериализует одновременные
+        # регистрации одного игрока. На SQLite это no-op: там защиту даёт
+        # UNIQUE(referred_id, reward_type) + транзакция (см. IntegrityError).
+        user = db.query(User).filter_by(id=int(user_id)).with_for_update().first()
+        is_new_user = user is None
+
+        if user is None:
+            # Первый контакт: баланс строго 0 — все начисления делает сервер.
+            user = User(id=int(user_id), username=username, balance=0.0)
+            db.add(user)
+            db.flush()
+
+        # Профиль синхронизируем ТОЛЬКО из подписанных данных initData.
+        if username and user.username != username:
+            user.username = username
+        if photo_url and user.photo_url != photo_url:
+            user.photo_url = photo_url
+
+        result = {
+            'referral_applied': False,
+            'reason': 'no_code',
+            'welcome_bonus': 0.0,
+            'referrer_bonus': 0.0,
+            'referrer_id': None,
+            'is_new_user': is_new_user,
+            'user': None,
+        }
+
+        def _finish(reason: str) -> dict:
+            """Фиксирует профиль/создание игрока и возвращает результат."""
+            result['reason'] = reason
+            result['user'] = _get_user_payload(user)
+            db.commit()
+            return result
+
+        # --- 1. Определяем пригласившего -----------------------------------
+        # а) start_param из ПОДПИСАННОГО initData (direct-link /app?startapp=);
+        # б) pending_referrer_id — записал НАШ БОТ из /start ref_<id>
+        #    (обновление от Telegram подписано Telegram -> канал доверенный).
+        referrer_id = None
+        if start_param:
+            referrer_id = parse_referral_code(start_param)
+            if referrer_id is None:
+                _log(f'[REFERRAL] user={user_id} невалидный код: {start_param!r}')
+                return _finish('invalid_code')
+        elif user.pending_referrer_id:
+            referrer_id = int(user.pending_referrer_id)
+
+        if referrer_id is None:
+            return _finish('no_code')  # органический трафик
+
+        # --- 2. Повторная привязка невозможна ------------------------------
+        if user.referrer_id is not None:
+            result['referrer_id'] = int(user.referrer_id)
+            return _finish('already_referred')
+
+        if _referral_welcome_already_paid(db, int(user_id)):
+            result['referrer_id'] = int(user.referrer_id) if user.referrer_id else None
+            _log(f'[REFERRAL] user={user_id}: бонус уже выплачен, повтор запрещён')
+            return _finish('already_referred')
+
+        # --- 3. Self-referral запрещён -------------------------------------
+        if int(referrer_id) == int(user_id):
+            _log(f'[REFERRAL] user={user_id}: попытка self-referral заблокирована')
+            return _finish('self_referral')
+
+        # --- 4. Реферер должен существовать --------------------------------
+        referrer = db.query(User).filter_by(id=int(referrer_id)).with_for_update().first()
+        if referrer is None:
+            _log(f'[REFERRAL] user={user_id}: реферер {referrer_id} не найден')
+            return _finish('referrer_not_found')
+
+        # --- 5. Окно атрибуции для не-новых аккаунтов ----------------------
+        if not is_new_user and not _attribution_window_ok(user.created_at):
+            _log(f'[REFERRAL] user={user_id}: окно атрибуции истекло')
+            return _finish('attribution_window_expired')
+
+        # --- 6. Начисление бонусов ОБОИМ (одна транзакция) ------------------
+        _apply_referral_award(db, user, referrer, int(referrer_id), int(user_id))
+
+        result['referral_applied'] = True
+        result['welcome_bonus'] = REFERRED_WELCOME_BONUS
+        result['referrer_bonus'] = REFERRER_BONUS
+        result['referrer_id'] = int(referrer_id)
+
+        payload = _finish('applied')
+        _log(f'[REFERRAL] +{REFERRER_BONUS}⭐ рефереру {referrer_id}, '
+             f'+{REFERRED_WELCOME_BONUS}⭐ новичку {user_id}')
+        return payload
+
+    except IntegrityError as e:
+        # Гонка: параллельный запрос уже выплатил бонус за этого игрока.
+        # Сработало UNIQUE(referred_id, reward_type) -> откат, повторного
+        # начисления НЕ будет; отвечаем как «уже привязан».
+        db.rollback()
+        _log(f'[REFERRAL RACE] повторное начисление отбито UNIQUE-ограничением: {e}')
+        fresh = db.query(User).filter_by(id=int(user_id)).first()
+        return {
+            'referral_applied': False,
+            'reason': 'already_referred',
+            'welcome_bonus': 0.0,
+            'referrer_bonus': 0.0,
+            'referrer_id': int(fresh.referrer_id) if fresh and fresh.referrer_id else None,
+            'is_new_user': False,
+            'user': _get_user_payload(fresh) if fresh else None,
+        }
+    except Exception as e:
+        db.rollback()
+        _log(f'[REFERRAL ERROR] user={user_id}: {e}')
+        raise
+    finally:
+        db.close()
+
+
+def claim_referral_milestone(user_id: int) -> dict:
+    """Выдаёт награду за достижение реферального порога (бесплатный прокрут).
+
+    АНТИ-ФРОД:
+      - порог считается на сервере по РЕАЛЬНОМУ числу привязанных друзей
+        (клиентские счётчики и invite_count не используются);
+      - каждый milestone можно забрать ровно один раз: reward_type формируется
+        как 'milestone_<n>', а UNIQUE(referred_id, reward_type) в БД физически
+        не даст вставить дубль даже при параллельных запросах;
+      - порядок друзей стабилен (created_at, id), поэтому «друг, открывший
+        milestone» определяется детерминированно.
+    """
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=int(user_id)).with_for_update().first()
+        if user is None:
+            raise ReferralError('Пользователь не найден', code='auth_error')
+
+        # Стабильно упорядоченный список друзей: n-й друг «открывает» milestone n.
+        friend_ids = [
+            int(row[0]) for row in db.query(User.id)
+            .filter(User.referrer_id == int(user_id))
+            .order_by(User.created_at.asc(), User.id.asc())
+            .all()
+        ]
+        total_invited = len(friend_ids)
+
+        claimed = int(user.referral_milestones_claimed or 0)
+        required = REFERRAL_MILESTONE_STEP * (claimed + 1)
+        if total_invited < required:
+            raise ReferralError(
+                f'Нужно пригласить ещё {required - total_invited} друзей',
+                code='not_enough_referrals',
+            )
+
+        milestone_index = claimed + 1
+        unlocker_id = friend_ids[required - 1]  # друг, который открыл порог
+
+        # Награда milestone — бесплатный прокрут: сбрасываем 24-часовой кулдаун.
+        user.last_free_spin_at = None
+        user.referral_milestones_claimed = milestone_index
+
+        db.add(ReferralTransaction(
+            referrer_id=int(user_id), referred_id=int(unlocker_id), amount=0.0,
+            reward_type=f'milestone_{milestone_index}',
+            created_at=datetime.utcnow(),
+        ))
+        db.commit()
+        _log(f'[REFERRAL] user={user_id} забрал milestone #{milestone_index} '
+             f'(друзей: {total_invited}) -> бесплатный прокрут')
+
+        return {
+            'status': 'success',
+            'free_spin_granted': True,
+            'milestone_index': milestone_index,
+            'milestones_claimed': milestone_index,
+            'total_invited': total_invited,
+            'next_milestone_at': REFERRAL_MILESTONE_STEP * (milestone_index + 1),
+        }
+    except ReferralError:
+        db.rollback()
+        raise
+    except IntegrityError:
+        # Параллельный запрос уже забрал этот milestone (UNIQUE-ограничение).
+        db.rollback()
+        raise ReferralError('Награда уже получена', code='milestone_already_claimed')
+    except Exception as e:
+        db.rollback()
+        _log(f'[REFERRAL MILESTONE ERROR] user={user_id}: {e}')
+        raise
+    finally:
+        db.close()
+
+
+def _referral_earnings_sum(db: Session, referrer_id: int,
+                           referred_id: int | None = None) -> float | None:
+    """Сумма Stars, которую заработал реферер (ledger = источник правды).
+
+    Учитываются ТОЛЬКО записи 'referrer_bonus': приветственные бонусы друзей
+    тоже хранятся с referrer_id реферера, но это не его доход — без фильтра
+    сумма была бы завышена (100 + 50 за каждого друга).
+    """
+    query = db.query(func.sum(ReferralTransaction.amount)).filter(
+        ReferralTransaction.referrer_id == int(referrer_id),
+        ReferralTransaction.reward_type == 'referrer_bonus',
+    )
+    if referred_id is not None:
+        query = query.filter(ReferralTransaction.referred_id == int(referred_id))
+    return query.scalar()
+
+
+def get_referral_stats(user_id: int) -> dict:
+    """Статистика реферальной программы для GET /api/referrals/stats.
+
+    Возвращает: сколько друзей приглашено, сколько Stars заработано, список
+    друзей (маскированный username, аватар, дата присоединения, доход),
+    прогресс реферального milestone, персональную ссылку и текст для шаринга.
+    """
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=int(user_id)).first()
+
+        total_invited = int(db.query(func.count(User.id)).filter(
+            User.referrer_id == int(user_id)
+        ).scalar() or 0)
+
+        # Источник правды — история начислений; колонка-денормализация
+        # используется как быстрый фолбэк (например, для legacy-данных).
+        earned_from_ledger = _referral_earnings_sum(db, int(user_id))
+        if earned_from_ledger is None:
+            total_earned = float(user.total_referral_earnings or 0.0) if user else 0.0
+        else:
+            total_earned = float(earned_from_ledger)
+
+        milestones_claimed = int(user.referral_milestones_claimed or 0) if user else 0
+
+        # Прогресс milestone: каждые REFERRAL_MILESTONE_STEP друзей = free spin.
+        next_milestone_at = REFERRAL_MILESTONE_STEP * (milestones_claimed + 1)
+        friends_to_next = max(next_milestone_at - total_invited, 0)
+
+        friends: list[dict] = []
+        if total_invited:
+            rows = db.query(User).filter(User.referrer_id == int(user_id)).order_by(
+                User.created_at.asc(), User.id.asc()   # стабильный порядок (milestone)
+            ).limit(REFERRAL_FRIENDS_LIMIT).all()
+
+            # Один агрегатный запрос вместо N+1: доход по каждому другу.
+            earned_map = dict(
+                db.query(ReferralTransaction.referred_id,
+                         func.sum(ReferralTransaction.amount))
+                .filter(ReferralTransaction.referrer_id == int(user_id),
+                        ReferralTransaction.reward_type == 'referrer_bonus')
+                .group_by(ReferralTransaction.referred_id)
+                .all()
+            )
+
+            for row in rows:
+                friends.append({
+                    'user_id': int(row.id),
+                    'display_name': mask_username(row.username, int(row.id)),
+                    'avatar_url': row.photo_url,
+                    'joined_at': row.created_at.isoformat() if row.created_at else None,
+                    'earned_stars': round(float(earned_map.get(int(row.id)) or 0.0), 2),
+                })
+
+        return {
+            'user_id': int(user_id),
+            'total_invited': total_invited,
+            'total_earned': round(total_earned, 2),
+            'friends': friends,
+            'milestones_claimed': milestones_claimed,
+            'next_milestone_at': next_milestone_at,
+            'friends_to_next_milestone': friends_to_next,
+            'can_claim_milestone': total_invited >= next_milestone_at,
+            'referral_link': build_referral_link(user_id),
+            'share_text': REFERRAL_SHARE_TEXT,
+            'bot_username': get_bot_username(),
+            'referrer_id': int(user.referrer_id) if user and user.referrer_id else None,
+            'welcome_bonus_received': bool(user.referral_rewarded_at) if user else False,
+        }
     finally:
         db.close()

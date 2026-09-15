@@ -1627,12 +1627,28 @@ if (document.readyState === "loading") {
     initReferrals();
 }
 
-function initReferrals() {
-    // Проверяем наличие реферального параметра в URL
+// ==========================================================
+// 🤝 РЕФЕРАЛЬНАЯ СИСТЕМА — СЕРВЕРНАЯ ЛОГИКА
+// Источник правды — backend:
+//   GET  /api/referrals/stats            (hero, друзья, ссылка)
+//   GET  /api/referral/link              (ссылка + текст для шаринга)
+//   POST /api/referrals/claim-milestone  (бонус каждые N друзей)
+// Анти-фрод: все запросы идут с заголовком X-Telegram-Init-Data
+// (см. apiFetch) — сервер идентифицирует игрока ПОДПИСАННЫМ initData,
+// чужую статистику/ссылку через параметры получить нельзя.
+// ==========================================================
+
+// Кэш последней статистики (мгновенная отрисовка при повторном открытии)
+let referralStats = null;
+let referralStatsLoading = false;
+
+async function initReferrals() {
+    // Наличие реферального кода в URL — только для приветственного модала.
+    // Реальная атрибуция — на бэкенде из ПОДПИСАННОГО initData / deep-link
+    // /start (см. bot.py + security.py), клиентский код не является доверием.
     const urlParams = new URLSearchParams(window.location.search);
     let hasRef = urlParams.has('ref') || urlParams.has('tgWebAppStartParam') || urlParams.has('startapp');
-    
-    // Проверяем Telegram WebApp start parameter
+
     try {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.start_param) {
             hasRef = true;
@@ -1640,45 +1656,207 @@ function initReferrals() {
     } catch (e) {
         console.warn("Telegram WebApp API не доступен или ошибка парсинга:", e);
     }
-    
-    if (hasRef) {
-        // Чтобы избежать ложных срабатываний при обновлении страницы, используем sessionStorage
-        if (!sessionStorage.getItem('onyx_ref_counted')) {
-            sessionStorage.setItem('onyx_ref_counted', 'true');
-            let currentCount = parseInt(localStorage.getItem('onyx_referral_count') || '0');
-            currentCount += 1;
-            localStorage.setItem('onyx_referral_count', currentCount.toString());
-            
-            // Аккуратно очищаем строку параметров URL для красивого UX
-            if (window.history && window.history.replaceState) {
-                const cleanUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
-                window.history.replaceState({ path: cleanUrl }, '', cleanUrl);
+
+    if (hasRef && !sessionStorage.getItem('onyx_ref_counted')) {
+        sessionStorage.setItem('onyx_ref_counted', 'true');
+        setTimeout(() => {
+            if (typeof openModalWindow === 'function') {
+                openModalWindow("УСПЕШНЫЙ ПЕРЕХОД", "Вы перешли по реферальной ссылке! Откройте игру, чтобы получить приветственный бонус.", "ОТЛИЧНО", "close");
             }
-            
-            // Показываем красивое модальное окно с приветствием
-            setTimeout(() => {
-                if (typeof openModalWindow === 'function') {
-                    openModalWindow("УСПЕШНЫЙ ПЕРЕХОД", "Вы перешли по реферальной ссылке! Владельцу начислено +1 приглашение.", "ОТЛИЧНО", "close");
-                }
-            }, 1200);
-        }
+        }, 1200);
     }
-    
+
     updateReferralUI();
+    // Ленивая загрузка статистики (не блокирует запуск приложения)
+    loadReferralStats().catch(function (e) {
+        console.warn('Referral stats (lazy) недоступны:', e);
+    });
 }
 
-// Функция обновления интерфейса карточки реферального задания
+// Загружает GET /api/referrals/stats и рисует экран Referrals.
+async function loadReferralStats(force) {
+    if (referralStatsLoading) return referralStats;
+    if (referralStats && !force) {
+        renderReferralScreen(referralStats);
+        return referralStats;
+    }
+    referralStatsLoading = true;
+    try {
+        const data = await apiFetch('/api/referrals/stats', { method: 'GET' });
+        referralStats = data || null;
+        if (referralStats) renderReferralScreen(referralStats);
+        return referralStats;
+    } finally {
+        referralStatsLoading = false;
+    }
+}
+
+// Отрисовка экрана Referrals из ответа сервера.
+function renderReferralScreen(stats) {
+    // Hero: Total Friends / Total Earned
+    const friendsEl = document.getElementById('ref-total-friends');
+    const earnedEl = document.getElementById('ref-total-earned');
+    if (friendsEl) friendsEl.textContent = String(stats.total_invited || 0);
+    if (earnedEl) earnedEl.textContent = String(Math.round(Number(stats.total_earned) || 0));
+
+    // Ссылка-приглашение
+    const linkInput = document.getElementById('ref-link-input');
+    if (linkInput && stats.referral_link) linkInput.value = stats.referral_link;
+
+    // Milestone: каждые N друзей = бесплатный прокрут
+    const milestoneEl = document.getElementById('ref-milestone');
+    const milestoneBtn = document.getElementById('btn-milestone-claim');
+    const milestoneSub = document.getElementById('ref-milestone-sub');
+    const ready = !!stats.can_claim_milestone;
+    if (milestoneEl) milestoneEl.classList.toggle('ready', ready);
+    if (milestoneBtn) milestoneBtn.disabled = !ready;
+    if (milestoneSub) {
+        const remaining = stats.friends_to_next_milestone || 0;
+        milestoneSub.textContent = ready
+            ? 'Поздравляем! Награда доступна'
+            : `Пригласи ещё ${remaining} — бесплатный прокрут (${stats.total_invited || 0}/${stats.next_milestone_at || 2})`;
+    }
+
+    // Список друзей
+    const listEl = document.getElementById('ref-friends-list');
+    const countBadge = document.getElementById('ref-friends-count');
+    if (countBadge) countBadge.textContent = String(stats.friends ? stats.friends.length : 0);
+    if (listEl) {
+        if (!stats.friends || !stats.friends.length) {
+            listEl.innerHTML = '<div class="referral-empty">Пока никого 😔<br>Пригласи первого друга — получи +100 ⭐</div>';
+        } else {
+            listEl.innerHTML = stats.friends.map(function (f) {
+                const avatar = f.avatar_url
+                    ? `<img src="${escapeHtml(f.avatar_url)}" alt="" onerror="this.remove()">`
+                    : escapeHtml((f.display_name || '?').charAt(0).toUpperCase());
+                const date = f.joined_at ? new Date(f.joined_at).toLocaleDateString('ru-RU') : '';
+                return `<div class="referral-friend-row">
+                    <div class="referral-friend-avatar">${avatar}</div>
+                    <div class="referral-friend-info">
+                        <span class="referral-friend-name">${escapeHtml(f.display_name || 'Игрок')}</span>
+                        <span class="referral-friend-date">${escapeHtml(String(date))}</span>
+                    </div>
+                    <span class="referral-friend-profit">+${Math.round(Number(f.earned_stars) || 0)} ⭐</span>
+                </div>`;
+            }).join('');
+        }
+    }
+
+    // Подзаголовок карточки на главной
+    const cardSub = document.getElementById('referral-card-sub');
+    if (cardSub) {
+        cardSub.textContent = stats.total_invited > 0
+            ? `Приглашено: ${stats.total_invited} · Заработано: ${Math.round(Number(stats.total_earned) || 0)} ⭐`
+            : '+100 ⭐ за каждого друга';
+    }
+
+    // Карточка задания в Квестах зависит от тех же данных
+    if (typeof updateReferralUI === 'function') updateReferralUI();
+}
+
+// Copy Referral Link: буфер обмена + HapticFeedback('success').
+async function copyReferralLink() {
+    const input = document.getElementById('ref-link-input');
+    let link = referralStats && referralStats.referral_link;
+    if ((!link || link === 'Загрузка...') && input) link = input.value;
+    if (!link || link === 'Загрузка...') {
+        try { const s = await loadReferralStats(true); link = s && s.referral_link; } catch (e) { /* ignore */ }
+    }
+    if (!link) { showToast('Ссылка ещё загружается', 'error'); return; }
+
+    if (input) input.value = link;
+    copyToClipboard(link);
+
+    // Telegram HapticFeedback — тактильное подтверждение успеха
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
+        }
+    } catch (e) { /* HapticFeedback может отсутствовать в старых клиентах */ }
+
+    showToast('Ссылка скопирована! 📋', 'success');
+}
+
+// Share with Friends: Telegram-чат выбора с промо-текстом и ссылкой.
+// openTelegramLink — Telegram-одобренный способ внешней навигации из Mini App.
+function shareReferralLink() {
+    const link = (referralStats && referralStats.referral_link) ||
+                 (document.getElementById('ref-link-input') || {}).value;
+    if (!link || link === 'Загрузка...') return;
+
+    const text = (referralStats && referralStats.share_text) ||
+                 '🎰 Крути рулетку в ONYX и выигрывай NFT! Присоединяйся:';
+    const url = 'https://t.me/share/url?url=' + encodeURIComponent(link) +
+                '&text=' + encodeURIComponent(text);
+
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openTelegramLink) {
+            window.Telegram.WebApp.openTelegramLink(url);
+            return;
+        }
+    } catch (e) { /* fallback ниже */ }
+    window.open(url, '_blank');
+}
+
+// Забрать milestone-награду (каждые N друзей = бесплатный прокрут).
+async function claimReferralMilestone() {
+    const btn = document.getElementById('btn-milestone-claim');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    try {
+        await apiFetch('/api/referrals/claim-milestone', { method: 'POST' });
+        try {
+            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
+            }
+        } catch (e) { /* ignore */ }
+        showToast('Бесплатный прокрут получен! 🎉', 'success');
+        await loadReferralStats(true);
+    } catch (e) {
+        btn.disabled = false;
+        showToast((e && e.message) || 'Не удалось получить награду', 'error');
+    }
+}
+
+// Открывает экран Referrals (главная карточка).
+function openReferrals() {
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
+        }
+    } catch (e) { /* ignore */ }
+    switchScreen('page-referrals');
+    loadReferralStats(true).catch(function (e) {
+        console.warn('Не удалось загрузить реферальную статистику:', e);
+    });
+}
+
+// Хелпер: показывает статусный тост (переиспользует streak-toast элемент).
+function showToast(text) {
+    if (typeof showStreakToast === 'function') showStreakToast(text);
+}
+
+// HTML-escape для вставки серверных строк в innerHTML (XSS-гигиена).
+function escapeHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Функция обновления интерфейса карточки реферального задания (Квесты).
+// Данные берутся из серверной статистики (referralStats), а не из localStorage.
 function updateReferralUI() {
     const titleElem = document.getElementById('task-ref-title');
     const buttonElem = document.getElementById('btn-ref-action');
     const rewardElem = document.getElementById('task-ref-reward');
-    
+
     if (!titleElem || !buttonElem) return;
-    
-    const count = parseInt(localStorage.getItem('onyx_referral_count') || '0');
-    
-    if (count >= 2) {
-        // Изменение статуса на "Доступен бесплатный прокрут", кнопка -> "Крутить!"
+
+    const invited = (referralStats && referralStats.total_invited) || 0;
+    const nextAt = (referralStats && referralStats.next_milestone_at) || 2;
+    const canClaim = !!(referralStats && referralStats.can_claim_milestone);
+
+    if (canClaim) {
         titleElem.innerText = "Доступен бесплатный прокрут";
         rewardElem.innerText = "РЕФЕРАЛЬНЫЙ БОНУС";
         buttonElem.innerText = "Крутить!";
@@ -1686,49 +1864,23 @@ function updateReferralUI() {
         buttonElem.style.color = "#00ffa6";
         buttonElem.style.borderColor = "#00ffa6";
     } else {
-        // Стандартный режим накопления рефералов
-        titleElem.innerText = `Пригласи друга (${count}/2)`;
+        titleElem.innerText = `Пригласи друга (${invited}/${nextAt})`;
         rewardElem.innerText = "Бесплатный прокрут";
         buttonElem.innerText = "Пригласить";
-        // Восстанавливаем оригинальный стиль "Liquid Glass"
         buttonElem.style.background = "rgba(255, 255, 255, 0.1)";
         buttonElem.style.color = "#ffffff";
         buttonElem.style.borderColor = "rgba(255, 255, 255, 0.2)";
     }
 }
 
-// Основной обработчик кнопки реферального задания
+// Основной обработчик кнопки реферального задания в Квестах.
 function handleReferralAction() {
-    const count = parseInt(localStorage.getItem('onyx_referral_count') || '0');
-    
-    if (count >= 2) {
-        // Запуск бесплатной рулетки
-        spinRoulette('daily');
-        
-        // Сброс счетчика для следующего цикла
-        localStorage.setItem('onyx_referral_count', '0');
-        sessionStorage.removeItem('onyx_ref_counted');
-        
-        // Обновление UI
-        updateReferralUI();
+    if (referralStats && referralStats.can_claim_milestone) {
+        // Milestone готов — забираем бесплатный прокрут
+        claimReferralMilestone();
     } else {
-        // Генерация реферальной ссылки
-        const refLink = window.location.origin + window.location.pathname + "?ref=1";
-        
-        // Копирование в буфер обмена
-        copyToClipboard(refLink);
-        
-        // Показываем диалоговое окно с деталями и возможностью скопировать/протестировать
-        if (typeof openModalWindow === 'function') {
-            openModalWindow(
-                "ПРИГЛАСИТЬ", 
-                `Ссылка скопирована!\n\nОтправьте её другу. Для теста откройте её в новой вкладке — каждый переход прибавит +1.\n\nСсылка: ${refLink}`, 
-                "ОТЛИЧНО", 
-                "close"
-            );
-        }
-        
-        console.log("Реферальная ссылка скопирована:", refLink);
+        // Открываем экран Referrals (там копирование/шаринг ссылки)
+        openReferrals();
     }
 }
 
@@ -1908,6 +2060,11 @@ function spinRoulette(mode) {
 window.spinRoulette = spinRoulette;
 window.handleReferralAction = handleReferralAction;
 window.updateReferralUI = updateReferralUI;
+window.openReferrals = openReferrals;
+window.copyReferralLink = copyReferralLink;
+window.shareReferralLink = shareReferralLink;
+window.claimReferralMilestone = claimReferralMilestone;
+window.loadReferralStats = loadReferralStats;
 
 // Ежедневная серия (streaks): модалка, получение награды, синхронизация.
 window.openStreakModal = openStreakModal;
