@@ -2444,34 +2444,54 @@ const REF_BOT_USERNAME =
     ? window.TELEGRAM_BOT_USERNAME
     : 'GameOnyx_bot';
 
-/**
- * Мгновенно собирает Telegram WebApp initDataUnsafe.user.id и формирует
- * реферальную deep-ссылку: https://t.me/<bot>/app?startapp=ref_<user_id>
- * НИКОГДА не блокируется на сетевой запрос — ссылка появляется сразу.
- * @param {number|null} forceUserId — (debug) переопределить ID пользователя.
- * @returns {string} реферальная ссылка (или "Ошибка генерации" при провале).
- */
-function generateReferralLink(forceUserId) {
-    try {
-        const tg = window.Telegram && window.Telegram.WebApp;
-        // initDataUnsafe.user.id — ID аутентифицированного Telegram-пользователя,
-        // подпись initData проверяется Telegram SDK, подделать нельзя.
-        const userId = forceUserId ||
-            (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id);
+// Безопасный текст-заглушка, если приложение открыто вне Telegram
+// (нет initDataUnsafe.user). Используется вместо исключения.
+const REF_LINK_FALLBACK = 'Откройте через Telegram';
 
-        if (!userId || Number(userId) <= 0) {
-            console.warn('[REFERRAL] userId не найден в initDataUnsafe — ' +
-                         'пользователь, вероятно, зашёл не через Telegram.');
-            throw new Error('user_id not found');
+/**
+ * Безопасная генерация реферальной ссылки.
+ *
+ * Гарантии (почему функция не может ничего сломать):
+ *   • НИКОГДА не бросает исключение — любая ошибка превращается во фоллбэк;
+ *   • НИКОГДА не ходит в сеть — значит, не может «подвесить» splash/старт
+ *     приложения или переключение экранов (switchScreen);
+ *   • initDataUnsafe.user.id добывается безопасной цепочкой проверок
+ *     (без опциональной цепочки, чтобы работать и в старых WebView).
+ *
+ * @param {number|null} [forceUserId] — (debug) принудительный ID пользователя.
+ * @returns {string} 'https://t.me/<bot>/app?startapp=ref_<userId>'
+ *                   либо фоллбэк 'Откройте через Telegram'.
+ */
+function getReferralLink(forceUserId) {
+    try {
+        const userId = forceUserId ||
+            (typeof window !== 'undefined'
+                && window.Telegram
+                && window.Telegram.WebApp
+                && window.Telegram.WebApp.initDataUnsafe
+                && window.Telegram.WebApp.initDataUnsafe.user
+                && window.Telegram.WebApp.initDataUnsafe.user.id);
+
+        const numericId = Number(userId);
+
+        if (!userId || !Number.isFinite(numericId) || numericId <= 0) {
+            console.warn('[REFERRAL] user id отсутствует или некорректен — ' +
+                         'приложение открыто не через Telegram.');
+            return REF_LINK_FALLBACK;
         }
 
-        const link = `https://t.me/${REF_BOT_USERNAME}/app?startapp=ref_${userId}`;
-        console.log('[REFERRAL] ссылка сгенерирована:', link);
-        return link;
+        const botUsername = REF_BOT_USERNAME || 'GameOnyx_bot';
+        return 'https://t.me/' + botUsername + '/app?startapp=ref_' + numericId;
     } catch (e) {
-        console.error('[REFERRAL] generateReferralLink error:', e);
-        return 'Ошибка генерации ссылки';
+        // Ничего не пробрасываем наружу: ссылка не должна ломать старт/навигацию.
+        console.warn('[REFERRAL] getReferralLink error:', e);
+        return REF_LINK_FALLBACK;
     }
+}
+
+/** Обратная совместимость: прежнее имя + прежняя сигнатура. */
+function generateReferralLink(forceUserId) {
+    return getReferralLink(forceUserId);
 }
 
 /**
@@ -2479,38 +2499,59 @@ function generateReferralLink(forceUserId) {
  * без ожидания ответа сервера — ссылка мгновенно видна.
  */
 function generateAndSetLink() {
-    const link = generateReferralLink();
-    const input = document.getElementById('ref-link-input');
-    if (input) {
-        input.value = link;
-        // Делаем поле копируемым по клику на случай, если onclick не пробросился.
-        input.onclick = function () { copyReferralLink(); };
+    let link = REF_LINK_FALLBACK;
+    try {
+        link = getReferralLink();
+        const input = document.getElementById('ref-link-input');
+        if (input) {
+            input.value = link;
+            // Делаем поле копируемым по клику на случай, если onclick не пробросился.
+            input.onclick = function () { copyReferralLink(); };
+        }
+    } catch (e) {
+        console.warn('[REFERRAL] generateAndSetLink error:', e);
     }
     return link;
 }
 
 /**
- * Открывает экран «Пригласи друзей»: мгновенно подставляет реферальную
- * ссылку из Telegram SDK и асинхронно подгружает серверную статистику.
+ * Открывает экран «Пригласи друзей».
+ *
+ * Порядок и изоляция принципиальны: сначала мгновенная (без сети) ссылка
+ * из Telegram SDK, затем переключение экрана, затем фоновая загрузка
+ * статистики. Каждый шаг обёрнут в try/catch, поэтому любая ошибка не может
+ * «подвесить» инициализацию (splash) или заблокировать навигацию.
  */
-async function openReferrals() {
+function openReferrals() {
+    // 0) Тактильный отклик (может отсутствовать в старых клиентах).
     try {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
             window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
         }
     } catch (e) { /* haptic may be unavailable */ }
 
-                    generateAndSetLink(); // 1) Instant link from Telegram SDK - no network wait
+    // 1) Мгновенно заполняем #ref-link-input значением getReferralLink().
+    try {
+        generateAndSetLink();
+    } catch (e) { /* ссылка никогда не должна ломать навигацию */ }
 
     // 2) Переключаем страницу.
-    if (typeof switchScreen === 'function') switchScreen('page-referrals');
-    else if (typeof navigateTo === 'function') navigateTo('referrals');
+    try {
+        if (typeof switchScreen === 'function') switchScreen('page-referrals');
+        else if (typeof navigateTo === 'function') navigateTo('referrals');
+    } catch (e) {
+        console.warn('[REFERRAL] не удалось переключить экран:', e);
+    }
 
-    // 3) Асинхронно подхватываем реальную статистику с сервера.
-    if (typeof loadReferralStats === 'function') {
-        loadReferralStats().catch(function (e) {
-            console.warn('[REFERRAL] не удалось загрузить статистику:', e);
-        });
+    // 3) Асинхронно подхватываем реальную статистику с сервера (не блокирует UI).
+    try {
+        if (typeof loadReferralStats === 'function') {
+            Promise.resolve(loadReferralStats()).catch(function (e) {
+                console.warn('[REFERRAL] не удалось загрузить статистику:', e);
+            });
+        }
+    } catch (e) {
+        console.warn('[REFERRAL] loadReferralStats error:', e);
     }
 }
 
@@ -2748,6 +2789,7 @@ async function claimReferralMilestone() {
 }
 
 // --- Экспорт в window (перекрывает пустые/устаревшие объявления выше) ---
+window.getReferralLink = getReferralLink;
 window.generateReferralLink = generateReferralLink;
 window.openReferrals = openReferrals;
 window.loadReferralStats = loadReferralStats;

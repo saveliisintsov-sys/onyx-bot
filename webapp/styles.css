@@ -2177,10 +2177,11 @@ body {
 .referral-hero {
     position: relative;
     overflow: hidden;
-    background: linear-gradient(145deg, rgba(60, 30, 100, 0.75), rgba(25, 15, 45, 0.85));
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(168, 85, 247, 0.28);
+    background: rgba(25, 20, 40, 0.6);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
     border-radius: 24px;
     padding: 22px 20px;
     text-align: center;
@@ -2254,10 +2255,11 @@ body {
 
 /* --- Карточка ссылки --- */
 .referral-link-card {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(25, 20, 40, 0.6);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
     border-radius: 20px;
     padding: 16px;
     display: flex;
@@ -2523,7 +2525,7 @@ body {
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 0 14px rgba(168, 85, 247, 0.18);
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
 }
 
 /* Суб-LIVE fire badge уже стилизован выше; плотность для referral-card иконки */
@@ -2531,20 +2533,27 @@ body {
     filter: drop-shadow(0 0 10px rgba(168, 85, 247, 0.45));
 }
 
-/* Кнопка «назад» на экране рефералов — строго по спецификации */
+/* Кнопка «назад» на экране рефералов — прозрачный «стеклянный» стиль.
+   Никакого сплошного белого фона: только полупрозрачный rgba + blur.
+   appearance: none убирает дефолтную (в ряде WebView — белую) отрисовку
+   системной <button>. */
 .referral-back-btn {
     margin: 6px auto 0;
-    background: rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    padding: 12px 24px;
+    font-family: inherit;
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 1px;
-    padding: 11px 26px;
+    line-height: 1;
     cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
     transition: background 0.2s, transform 0.15s, border-color 0.2s;
 }
 
