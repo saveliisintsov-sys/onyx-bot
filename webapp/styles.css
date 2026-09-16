@@ -2382,6 +2382,7 @@ body {
     padding: 9px 16px;
     cursor: pointer;
     transition: background 0.2s, transform 0.15s, opacity 0.2s;
+}
 
 /* --- Список друзей --- */
 .referral-friends-block {
@@ -2491,25 +2492,6 @@ body {
     line-height: 1.6;
 }
 
-/* Кнопка «назад» */
-.referral-back-btn {
-    margin: 4px auto 0;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 14px;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1px;
-    padding: 11px 26px;
-    cursor: pointer;
-    transition: background 0.2s;
-}
-
-.referral-back-btn:active {
-    background: rgba(255, 255, 255, 0.12);
-}
-
 /* Мобильная адаптация */
 @media (max-width: 380px) {
     .referral-screen { padding: 0 12px 32px; }
@@ -2517,7 +2499,6 @@ body {
     .referral-hero-value { font-size: 22px; }
     .referral-invite-row { flex-direction: column; }
     .btn-copy-link { padding: 11px 14px; }
-}
 }
 
 .btn-milestone-claim:disabled {
@@ -2528,4 +2509,51 @@ body {
 .btn-milestone-claim:not(:disabled):active {
     transform: scale(0.95);
     background: rgba(0, 255, 166, 0.3);
+}
+
+/* ============================================
+   ДОПОЛНИТЕЛЬНЫЕ СТИЛИ: светящиеся карточки +
+   glassmorphic кнопка «назад» (спецификация)
+   ============================================ */
+
+/* Главная меню-карточка «Пригласи друзей» — пурпурный стеклянный фон */
+#home-page-container .referral-card,
+.menu-card.referral-card {
+    background: rgba(25, 20, 40, 0.6);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 0 14px rgba(168, 85, 247, 0.18);
+}
+
+/* Суб-LIVE fire badge уже стилизован выше; плотность для referral-card иконки */
+.referral-card .menu-card-icon {
+    filter: drop-shadow(0 0 10px rgba(168, 85, 247, 0.45));
+}
+
+/* Кнопка «назад» на экране рефералов — строго по спецификации */
+.referral-back-btn {
+    margin: 6px auto 0;
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 16px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 11px 26px;
+    cursor: pointer;
+    transition: background 0.2s, transform 0.15s, border-color 0.2s;
+}
+
+.referral-back-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.25);
+}
+
+.referral-back-btn:active {
+    transform: scale(0.96);
+    background: rgba(255, 255, 255, 0.14);
 }

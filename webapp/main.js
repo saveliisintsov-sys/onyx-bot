@@ -2428,3 +2428,330 @@ function checkDailyReward() {
 }
 
 // Add handling in handleModalAction
+
+// ==========================================
+// 🤝 РЕФЕРАЛЬНАЯ ПРОГРАММА — МОДУЛЬ ВИДЖЕТА
+// ==========================================
+// Ключевой принцип: ссылка генерируется КЛИЕНТОМ из подписанного
+// initDataUnsafe (Telegram WebApp SDK) МГНОВЕННО, без ожидания бэкенда,
+// чтобы пользователь никогда не видел "Загрузка...".
+// Серверные данные — для списка друзей / баланса; ссылка всегда доступна.
+
+// Жёстко заданный @username бота. Если index.html / env задаёт иной —
+// переопределится window.TELEGRAM_BOT_USERNAME (опционально).
+const REF_BOT_USERNAME =
+    (typeof window !== 'undefined' && window.TELEGRAM_BOT_USERNAME)
+    ? window.TELEGRAM_BOT_USERNAME
+    : 'GameOnyx_bot';
+
+/**
+ * Мгновенно собирает Telegram WebApp initDataUnsafe.user.id и формирует
+ * реферальную deep-ссылку: https://t.me/<bot>/app?startapp=ref_<user_id>
+ * НИКОГДА не блокируется на сетевой запрос — ссылка появляется сразу.
+ * @param {number|null} forceUserId — (debug) переопределить ID пользователя.
+ * @returns {string} реферальная ссылка (или "Ошибка генерации" при провале).
+ */
+function generateReferralLink(forceUserId) {
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        // initDataUnsafe.user.id — ID аутентифицированного Telegram-пользователя,
+        // подпись initData проверяется Telegram SDK, подделать нельзя.
+        const userId = forceUserId ||
+            (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id);
+
+        if (!userId || Number(userId) <= 0) {
+            console.warn('[REFERRAL] userId не найден в initDataUnsafe — ' +
+                         'пользователь, вероятно, зашёл не через Telegram.');
+            throw new Error('user_id not found');
+        }
+
+        const link = `https://t.me/${REF_BOT_USERNAME}/app?startapp=ref_${userId}`;
+        console.log('[REFERRAL] ссылка сгенерирована:', link);
+        return link;
+    } catch (e) {
+        console.error('[REFERRAL] generateReferralLink error:', e);
+        return 'Ошибка генерации ссылки';
+    }
+}
+
+/**
+ * Подставляет реферальную ссылку в #ref-link-input прямо сейчас,
+ * без ожидания ответа сервера — ссылка мгновенно видна.
+ */
+function generateAndSetLink() {
+    const link = generateReferralLink();
+    const input = document.getElementById('ref-link-input');
+    if (input) {
+        input.value = link;
+        // Делаем поле копируемым по клику на случай, если onclick не пробросился.
+        input.onclick = function () { copyReferralLink(); };
+    }
+    return link;
+}
+
+/**
+ * Открывает экран «Пригласи друзей»: мгновенно подставляет реферальную
+ * ссылку из Telegram SDK и асинхронно подгружает серверную статистику.
+ */
+async function openReferrals() {
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
+        }
+    } catch (e) { /* haptic may be unavailable */ }
+
+                    generateAndSetLink(); // 1) Instant link from Telegram SDK - no network wait
+
+    // 2) Переключаем страницу.
+    if (typeof switchScreen === 'function') switchScreen('page-referrals');
+    else if (typeof navigateTo === 'function') navigateTo('referrals');
+
+    // 3) Асинхронно подхватываем реальную статистику с сервера.
+    if (typeof loadReferralStats === 'function') {
+        loadReferralStats().catch(function (e) {
+            console.warn('[REFERRAL] не удалось загрузить статистику:', e);
+        });
+    }
+}
+
+/**
+ * GET /api/referrals/stats → hero статистика + список друзей + milestone.
+ * Ссылка НЕ перезаписывается: generateAndSetLink уже вызвана в openReferrals,
+ * а здесь только дополняем UI серверными данными (балансы, друзья).
+ */
+async function loadReferralStats() {
+    const userId = getUserId();
+    try {
+        const data = await apiFetch('/api/referrals/stats?user_id=' + userId, { method: 'GET' });
+        if (data && data.status === 'success') {
+            renderReferralScreen(data);
+        }
+    } catch (e) {
+        console.warn('[REFERRAL] /api/referrals/stats error:', e);
+    }
+}
+
+/**
+ * Заполняет UI (hero stats, milestone, список друзей) данными с сервера.
+ * @param {object} data  — тело ответа /api/referrals/stats
+ */
+function renderReferralScreen(data) {
+    if (!data) return;
+
+    // --- Hero stats
+    const friendsEl = document.getElementById('ref-total-friends');
+    const earnedEl = document.getElementById('ref-total-earned');
+    if (friendsEl) friendsEl.textContent = String(data.total_invited || 0);
+    if (earnedEl) earnedEl.textContent = Math.round(Number(data.total_earned) || 0);
+
+    // --- Milestone
+    const milestoneTitle = document.getElementById('ref-milestone-title');
+    const milestoneSub = document.getElementById('ref-milestone-sub');
+    const milestoneBtn = document.getElementById('btn-milestone-claim');
+    if (milestoneTitle) {
+        milestoneTitle.textContent = `Бонус за друзей (${data.milestones_claimed || 0}/∞)`;
+    }
+    if (milestoneSub && data.next_milestone_at) {
+        const remaining = Math.max(data.next_milestone_at - (data.total_invited || 0), 0);
+        milestoneSub.textContent = remaining > 0
+            ? `Пригласи ещё ${remaining} друга — бесплатный прокрут`
+            : 'Награда доступна — забирай!';
+    }
+    if (milestoneBtn) {
+        const canClaim = !!(data.can_claim_milestone);
+        milestoneBtn.disabled = !canClaim;
+        milestoneBtn.textContent = canClaim ? 'ЗАБРАТЬ' : 'В пути';
+        milestoneBtn.style.opacity = canClaim ? '1' : '0.6';
+        milestoneBtn.style.cursor = canClaim ? 'pointer' : 'default';
+    }
+
+    // --- Список друзей
+    renderFriendsList(data.friends || []);
+
+    // --- Обновляем карточку задания в Квестах (если открыта)
+    if (typeof updateReferralUI === 'function') updateReferralUI();
+}
+
+/** Рендер списка друзей в #ref-friends-list (XSS-safe). */
+function renderFriendsList(friends) {
+    const list = document.getElementById('ref-friends-list');
+    const countBadge = document.getElementById('ref-friends-count');
+    if (countBadge) countBadge.textContent = String(friends.length || 0);
+    if (!list) return;
+
+    if (!friends || !friends.length) {
+        list.innerHTML =
+            '<div class="referral-empty">Пока никого 😔<br>' +
+            'Пригласи первого друга — получи +100 ⭐</div>';
+        return;
+    }
+
+    list.innerHTML = friends.map(function (f) {
+        const avatar = escapeHtml(f.avatar_url) || '';
+        const name = escapeHtml(f.display_name || 'Друг');
+        const joined = f.joined_at ? new Date(f.joined_at).toLocaleDateString('ru-RU') : '—';
+        const earned = Math.round(Number(f.earned_stars) || 0);
+        const avatarTag = avatar
+            ? '<img class="referral-friend-avatar" src="' + avatar + '" alt="avatar">'
+            : '<div class="referral-friend-avatar referral-friend-placeholder">👤</div>';
+        return (
+            '<div class="referral-friend-row">' +
+            '  ' + avatarTag +
+            '  <div class="referral-friend-info">' +
+            '    <span class="referral-friend-name">' + name + '</span>' +
+            '    <span class="referral-friend-meta">присоединился ' + joined + '</span>' +
+            '  </div>' +
+            '  <span class="referral-friend-profit">+' + earned + ' ⭐</span>' +
+            '</div>'
+        );
+    }).join('');
+}
+
+/** Экранирует строку для безопасного вставления в HTML (XSS-защита). */
+function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+/**
+ * Копирует реферальную ссылку в буфер обмена (navigator.clipboard с fallback
+ * на execCommand) + тактильный/визуальный отклик. Ссылка мгновенно
+ * валидна даже если сервер недоступен.
+ */
+function copyReferralLink() {
+    const link = generateReferralLink();
+    const input = document.getElementById('ref-link-input');
+    if (input) input.value = link;
+
+    const onCopied = function () {
+        try {
+            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
+            }
+        } catch (e) { /* haptic unavailable */ }
+        if (typeof showStreakToast === 'function') {
+            showStreakToast('Ссылка скопирована! ✨');
+        } else if (typeof openModalWindow === 'function') {
+            openModalWindow('ГОТОВО', 'Реферальная ссылка скопирована.', 'ОТЛИЧНО', 'close');
+        } else {
+            alert('Ссылка скопирована!');
+        }
+    };
+
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(link).then(onCopied).catch(function () {
+            fallbackCopyText(link, onCopied);
+        });
+    } else {
+        fallbackCopyText(link, onCopied);
+    }
+}
+
+/** Фоллбэк-копирование через невидимый textarea + document.execCommand. */
+function fallbackCopyText(text, onDone) {
+    let ta = null;
+    try {
+        ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-999999px';
+        ta.style.top = '-999999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        if (document.execCommand('copy')) {
+            if (onDone) onDone();
+        } else {
+            throw new Error('execCommand failed');
+        }
+    } catch (e) {
+        console.error('[REFERRAL] copy fallback error:', e);
+        if (typeof openModalWindow === 'function') {
+            openModalWindow('ОШИБКА', 'Не удалось скопировать:\n\n' + text, 'ОК', 'close');
+        } else {
+            alert('Не удалось скопировать. Ссылка:\n' + text);
+        }
+        } finally {
+        if (ta) ta.remove();
+    }
+}
+
+/**
+ * «Поделиться с друзьями»: Telegram.WebApp.openTelegramLink открывает чат
+ * с ботом; текст + ссылка также копируются в буфер как fallback.
+ */
+async function shareReferralLink() {
+    const link = generateReferralLink();
+    const text =
+        'Привет! Приглашаю тебя в Onyx — играй, крутей рулетку и ' +
+        'получай Stars. Забирай бонус по моей реферальной ссылке 👇\n\n' + link;
+
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openTelegramLink) {
+            window.Telegram.WebApp.openTelegramLink(
+                'https://t.me/' + REF_BOT_USERNAME + '?start=share'
+            );
+        }
+        // fallback: копируем готовый текст.
+        if (navigator.clipboard && window.isSecureContext) {
+            try { await navigator.clipboard.writeText(text); } catch (e) { /* ignore */ }
+        } else {
+            fallbackCopyText(text, function () {});
+        }
+    } catch (e) {
+        console.error('[REFERRAL] share error:', e);
+        fallbackCopyText(link, function () {
+            if (typeof showStreakToast === 'function') showStreakToast('Ссылка скопирована! ✨');
+        });
+    }
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
+        }
+    } catch (e) { /* */ }
+}
+
+/** POST /api/referrals/claim-milestone — забрать free spin за порог друзей. */
+async function claimReferralMilestone() {
+    const btn = document.getElementById('btn-milestone-claim');
+    if (btn && btn.disabled) {
+        if (typeof showStreakToast === 'function') showStreakToast('Награда пока недоступна 😉');
+        return;
+    }
+    try {
+        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.impactOccurred('medium');
+        }
+        const data = await apiFetch('/api/referrals/claim-milestone', { method: 'POST' });
+        if (data && data.status === 'success') {
+            if (typeof showStreakToast === 'function') {
+                showStreakToast('🎁 Бесплатный прокрут активирован! Крутите рулетку.');
+            }
+            if (typeof spinRoulette === 'function') spinRoulette('daily');
+            else if (typeof navigateTo === 'function') navigateTo('reactor');
+            if (typeof loadReferralStats === 'function') setTimeout(loadReferralStats, 1200);
+        } else {
+            if (typeof showStreakToast === 'function') {
+                showStreakToast((data && data.message) || 'Не удалось получить награду');
+            }
+        }
+    } catch (e) {
+        console.warn('[REFERRAL] claim-milestone error:', e);
+        if (typeof showStreakToast === 'function') {
+            showStreakToast((e && e.message) ? e.message : 'Ошибка сервера');
+        }
+    }
+}
+
+// --- Экспорт в window (перекрывает пустые/устаревшие объявления выше) ---
+window.generateReferralLink = generateReferralLink;
+window.openReferrals = openReferrals;
+window.loadReferralStats = loadReferralStats;
+window.renderReferralScreen = renderReferralScreen;
+window.copyReferralLink = copyReferralLink;
+window.shareReferralLink = shareReferralLink;
+window.claimReferralMilestone = claimReferralMilestone;
