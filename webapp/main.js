@@ -1818,19 +1818,6 @@ async function claimReferralMilestone() {
     }
 }
 
-// Открывает экран Referrals (главная карточка).
-function openReferrals() {
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
-        }
-    } catch (e) { /* ignore */ }
-    switchScreen('page-referrals');
-    loadReferralStats(true).catch(function (e) {
-        console.warn('Не удалось загрузить реферальную статистику:', e);
-    });
-}
-
 // Хелпер: показывает статусный тост (переиспользует streak-toast элемент).
 function showToast(text) {
     if (typeof showStreakToast === 'function') showStreakToast(text);
