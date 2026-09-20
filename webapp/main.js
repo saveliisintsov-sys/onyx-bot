@@ -1673,26 +1673,6 @@ async function initReferrals() {
     });
 }
 
-// Забрать milestone-награду (каждые N друзей = бесплатный прокрут).
-async function claimReferralMilestone() {
-    const btn = document.getElementById('btn-milestone-claim');
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    try {
-        await apiFetch('/api/referrals/claim-milestone', { method: 'POST' });
-        try {
-            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-            }
-        } catch (e) { /* ignore */ }
-        showToast('Бесплатный прокрут получен! 🎉', 'success');
-        await loadReferralStats(true);
-    } catch (e) {
-        btn.disabled = false;
-        showToast((e && e.message) || 'Не удалось получить награду', 'error');
-    }
-}
-
 // Хелпер: показывает статусный тост (переиспользует streak-toast элемент).
 function showToast(text) {
     if (typeof showStreakToast === 'function') showStreakToast(text);
