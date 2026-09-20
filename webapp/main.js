@@ -1698,13 +1698,6 @@ function showToast(text) {
     if (typeof showStreakToast === 'function') showStreakToast(text);
 }
 
-// HTML-escape для вставки серверных строк в innerHTML (XSS-гигиена).
-function escapeHtml(s) {
-    return String(s == null ? '' : s)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
 // Функция обновления интерфейса карточки реферального задания (Квесты).
 // Данные берутся из серверной статистики (referralStats), а не из localStorage.
 function updateReferralUI() {
