@@ -280,3 +280,30 @@ if __name__ == "__main__":
         assert txs[0].reward_type == "referrer_bonus"
     finally:
         db.close()
+
+
+# Позволяет запускать тесты и без pytest: python test_referral.py
+if __name__ == "__main__":
+    import shutil
+    import sys
+    import traceback
+
+    failures = 0
+    total = 0
+    g = dict(globals())
+    for name in sorted(g):
+        if name.startswith("test_") and callable(g[name]):
+            total += 1
+            try:
+                g[name]()
+                print(f"PASS {name}")
+            except Exception:
+                failures += 1
+                print(f"FAIL {name}")
+                traceback.print_exc()
+    print(f"\n{total - failures}/{total} tests passed")
+
+    # Чистим временную БД (включая WAL-файлы SQLite).
+    shutil.rmtree(_TMP_DIR, ignore_errors=True)
+
+    sys.exit(1 if failures else 0)

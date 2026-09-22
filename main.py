@@ -27,7 +27,9 @@ from game_logic import (
     get_bot_username,
     get_referral_stats,
     get_streak_state,
+    get_total_stars,
     get_user_inventory,
+    grant_bonus,
     handle_free_spin,
     handle_paid_spin,
     process_referral,
@@ -142,6 +144,18 @@ class BuyStarsRequest(BaseModel):
     # с лишними ключами не превращался в 422 Unprocessable Entity.
     model_config = ConfigDict(extra="ignore")
 
+
+class BonusClaimRequest(BaseModel):
+    """Запрос разовой бонусной награды (начисляется в bonus_stars).
+
+    grant — тип награды: 'subscribe' (+15 ⭐ за подписку), 'daily' (+50 ⭐).
+    Личность игрока берётся ТОЛЬКО из подписанного initData, тело запроса
+    влияет лишь на тип награды.
+    """
+    grant: str
+    model_config = ConfigDict(extra="ignore")
+
+
 # --- Эндпоинт health: быстрая проверка, что бэкенд отвечает за Nginx (/api/health) ---
 @app.get("/api/health")
 @app.get("/health")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
@@ -171,7 +185,12 @@ def _get_user_record(user_id: int):
         return {
             "id": user.id,
             "username": user.username,
-            "balance": round(float(user.balance or 0.0), 2),
+            # balance — ЕДИНЫЙ доступный баланс (paid + bonus). UI показывает
+            # именно его, поэтому расхождения вида «на экране 156 ⭐, а сервер
+            # отказывает в прокруте на 150» невозможны.
+            "balance": get_total_stars(user),
+            "stars_balance": round(float(user.balance or 0.0), 2),
+            "bonus_stars": round(float(getattr(user, "bonus_stars", 0.0) or 0.0), 2),
             "streak_days": streak["streak_days"],
             "can_claim_streak": streak["can_claim_streak"],
             "streak_rewards": streak["streak_rewards"],
@@ -236,6 +255,8 @@ class RegisterUserOut(BaseModel):
     username: str | None = None
     photo_url: str | None = None
     balance: float
+    stars_balance: float = 0.0  # «купленная» часть баланса
+    bonus_stars: float = 0.0    # бонусные Stars (можно тратить наравне)
     streak_days: int = 0
     can_claim_streak: bool = False
     streak_rewards: list[int] = []
@@ -431,12 +452,43 @@ async def spin_free(current_user_id: int = Depends(get_current_user)):
 @app.post("/api/spin/paid")
 @app.post("/spin/paid")
 async def spin_paid(current_user_id: int = Depends(get_current_user)):
-    """Эндпоинт для платной рулетки (150 звёзд + шанс на NFT-подарок через «Невидимый банк»)."""
+    """Эндпоинт для платной рулетки (150 звёзд + шанс на NFT-подарок через «Невидимый банк»).
+
+    Баланс — ЕДИНЫЙ: списание идёт из bonus_stars, затем из balance
+    (см. game_logic.get_total_stars / charge_stars), поэтому игрок тратит
+    и бонусные, и купленные звёзды.
+    """
     try:
         return await asyncio.to_thread(handle_paid_spin, current_user_id)
     except Exception as e:
         print(f"[SPIN PAID ENDPOINT ERROR] {e}")
         raise HTTPException(status_code=500, detail="Ошибка сервера при прокруте")
+
+
+@app.post("/api/bonus/claim")
+@app.post("/bonus/claim")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def claim_bonus(req: BonusClaimRequest, current_user_id: int = Depends(get_current_user)):
+    """Разовое начисление БОНУСНЫХ Stars (+15 ⭐ за подписку, +50 ⭐ legacy daily).
+
+    Заменяет прежние клиентские `currentStars += ...` в main.js, из-за которых
+    UI показывал «фантомные» звёзды: сервер о них не знал и отказывал в
+    прокруте («Недостаточно звезд»). Теперь награда живёт в bonus_stars и
+    доступна для траты наравне с основным балансом.
+
+    Идемпотентно: каждая награда начисляется СТРОГО один раз
+    (UNIQUE(user_id, grant_type) в user_bonus_grants) — повторный вызов
+    не даёт фармить звёзды и возвращает тот же ЕДИНЫЙ баланс.
+    """
+    try:
+        result = await asyncio.to_thread(grant_bonus, current_user_id, req.grant)
+        if result.get("status") == "error":
+            raise HTTPException(status_code=400, detail=result.get("message") or "Ошибка начисления")
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[BONUS CLAIM API ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при начислении бонуса")
 
 
 @app.get("/api/inventory")

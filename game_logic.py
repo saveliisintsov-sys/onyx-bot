@@ -27,6 +27,7 @@ from database import (
     Session,
     SessionLocal,
     User,
+    UserBonusGrant,
     UserInventoryItem,
 )
 
@@ -137,6 +138,129 @@ PAID_SPIN_STARS_MIN = 10.0  # Утешительный приз платной �
 PAID_SPIN_STARS_MAX = 70.0
 
 
+# ===========================================================================
+# ЕДИНЫЙ БАЛАНС ЗВЁЗД (paid + bonus)
+# ===========================================================================
+# У игрока два «кошелька»:
+#   balance      — купленные/заработанные Stars (донат, выигрыши, рефералы);
+#   bonus_stars  — БОНУСНЫЕ Stars (разовые промо-награды, например +15 ⭐ за
+#                  подписку на канал — см. BONUS_GRANTS).
+# ТРАТИТЬ можно ОБА: доступно к списанию
+#     total_available = balance + bonus_stars
+# Приоритет списания: сначала bonus_stars (бонус сгорает первым), затем balance.
+# Любая проверка «хватает ли звёзд» ДОЛЖНА идти через get_total_stars(), иначе
+# игрок видит в UI полный баланс, а сервер отказывает в прокруте.
+STARS_EPS = 0.005  # допуск на float-погрешность (половина сотой доли звезды)
+
+# Разовые бонусные награды для POST /api/bonus/claim.
+# Значение — сколько Stars зачисляется в bonus_stars. Каждая награда
+# начисляется пользователю СТРОГО один раз (таблица user_bonus_grants).
+BONUS_GRANTS = {
+    'subscribe': 15.0,  # задание «Подпишись на канал» (+15 Stars)
+    'daily': 50.0,      # legacy ежедневный бонус (+50 Stars)
+}
+
+
+def get_total_stars(user) -> float:
+    """ЕДИНЫЙ доступный баланс игрока: balance + bonus_stars.
+
+    None-safe: отсутствующий пользователь/колонка (старая БД) = 0.
+    Значение округляется до сотых — ровно так, как его показывает UI.
+    """
+    if user is None:
+        return 0.0
+    paid = float(getattr(user, 'balance', 0.0) or 0.0)
+    bonus = float(getattr(user, 'bonus_stars', 0.0) or 0.0)
+    return round(paid + bonus, 2)
+
+
+def charge_stars(user, amount: float) -> bool:
+    """Списывает amount Stars по приоритету: bonus_stars -> balance.
+
+    Возвращает True, если списание выполнено (и False, если звёзд не хватает).
+    Оба поля обновляются В ОДНОЙ транзакции вызывающего кода — commit делает
+    он же, поэтому списание атомарно и не может «потерять» половину суммы.
+    """
+    amount = round(float(amount), 2)
+    if get_total_stars(user) + STARS_EPS < amount:
+        return False
+
+    bonus = float(getattr(user, 'bonus_stars', 0.0) or 0.0)
+    paid = float(getattr(user, 'balance', 0.0) or 0.0)
+
+    from_bonus = min(bonus, amount)          # 1) сначала бонусные звёзды
+    user.bonus_stars = max(0.0, round(bonus - from_bonus, 2))
+    # 2) остаток — с основного баланса
+    user.balance = max(0.0, round(paid - (amount - from_bonus), 2))
+    return True
+
+
+def grant_bonus(user_id: int, grant_type: str):
+    """Разово начисляет бонусные Stars (bonus_stars) с защитой от повторов.
+
+    Идемпотентность: UNIQUE(user_id, grant_type) в user_bonus_grants.
+    Повторный вызов НЕ начисляет звёзды второй раз, но всегда возвращает
+    актуальный ЕДИНЫЙ баланс, чтобы клиент мог синхронизировать UI.
+
+    Возвращает {'status', 'already_claimed', 'amount', 'new_balance',
+                'stars_balance', 'bonus_stars', 'message'}.
+    """
+    amount = round(float(BONUS_GRANTS.get(grant_type, 0.0)), 2)
+    if amount <= 0:
+        return {'status': 'error', 'message': 'Неизвестная награда'}
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=user_id).with_for_update().first()
+        if not user:
+            user = User(id=user_id, balance=0.0, bonus_stars=0.0)
+            db.add(user)
+            db.flush()
+
+        already = db.query(UserBonusGrant).filter_by(
+            user_id=user_id, grant_type=grant_type
+        ).first()
+
+        if already is None:
+            db.add(UserBonusGrant(
+                user_id=user_id, grant_type=grant_type, amount=amount,
+            ))
+            user.bonus_stars = round(
+                float(getattr(user, 'bonus_stars', 0.0) or 0.0) + amount, 2
+            )
+            db.commit()
+            _log(f'[BONUS GRANT] user={user_id} тип={grant_type} '
+                 f'+{amount} ⭐ (bonus_stars). Баланс: {get_total_stars(user)}')
+            message = f'Бонус +{amount:g} ⭐ зачислен!'
+        else:
+            db.commit()  # фиксируем возможное создание пользователя
+            message = 'Награда уже получена'
+            _log(f'[BONUS GRANT] user={user_id} тип={grant_type} — уже получена')
+
+        return {
+            'status': 'success',
+            'already_claimed': already is not None,
+            'amount': 0.0 if already is not None else amount,
+            'new_balance': get_total_stars(user),
+            'stars_balance': round(float(getattr(user, 'balance', 0.0) or 0.0), 2),
+            'bonus_stars': round(float(getattr(user, 'bonus_stars', 0.0) or 0.0), 2),
+            'message': message,
+        }
+    except IntegrityError:
+        # Гонка двух параллельных claim: строку успел вставить другой запрос.
+        db.rollback()
+        _log(f'[BONUS GRANT] user={user_id} тип={grant_type} — повтор (race)')
+        return {'status': 'success', 'already_claimed': True, 'amount': 0.0,
+                'message': 'Награда уже получена'}
+    except Exception as e:
+        db.rollback()
+        _log(f'[BONUS GRANT ERROR] {e}')
+        return {'status': 'error', 'message': 'Ошибка сервера при начислении бонуса'}
+    finally:
+        db.close()
+
+
+
 def _get_pool(db, lock: bool = False):
     """Возвращает запись JackpotPool, создавая её при необходимости,
     гарантирует, что key-поля (включая bank_balance) не NULL,
@@ -207,7 +331,8 @@ def process_donation(user_id: int, stars_amount: float):
         user.balance += stars_amount
         db.commit()
 
-        new_balance = round(float(user.balance), 2)
+        # ЕДИНЫЙ баланс (донат + накопленные бонусные звёзды).
+        new_balance = get_total_stars(user)
         _log(f'[DONATION SUCCESS] Пользователь {user_id} пополнил баланс на {stars_amount} Stars. '
              f'Новый баланс: {new_balance}. Невидимый банк: {round(pool.bank_balance, 2)}')
         return new_balance
@@ -262,7 +387,8 @@ def handle_free_spin(user_id: int):
             'status': 'success',
             'reward_type': 'stars',  # Только звёзды на бесплатной рулетке
             'amount': int(reward),
-            'new_balance': round(user.balance, 2),
+            # ЕДИНЫЙ баланс (paid + bonus) — именно его показывает UI.
+            'new_balance': get_total_stars(user),
             'message': f'Вы выиграли +{int(reward)} ⭐!',
         }
     except SpinLimitError:
@@ -328,11 +454,30 @@ def handle_paid_spin(user_id: int):
         user = db.query(User).filter_by(id=user_id).with_for_update().first()
         pool = _get_pool(db, lock=True)
 
-        if not user or user.balance < SPIN_COST:
-            return {'status': 'error', 'message': 'Недостаточно звезд для прокрута'}
+        # ЕДИНЫЙ БАЛАНС: тратить можно и купленные (balance), и БОНУСНЫЕ
+        # (bonus_stars) звёзды. Проверка «строго paid» здесь НЕ применяется —
+        # именно она давала ложное «Недостаточно звезд», когда UI показывал
+        # полный баланс (156 ⭐), а на balance лежало только 140.
+        total_available = get_total_stars(user)
+        if not user or total_available + STARS_EPS < SPIN_COST:
+            _log(f'[PAID SPIN][DENIED] user={user_id}: доступно {total_available} ⭐, '
+                 f'нужно {SPIN_COST} ⭐')
+            return {
+                'status': 'error',
+                'message': 'Недостаточно звезд для прокрута',
+                'new_balance': total_available,
+                'stars_balance': round(float(getattr(user, 'balance', 0.0) or 0.0), 2),
+                'bonus_stars': round(float(getattr(user, 'bonus_stars', 0.0) or 0.0), 2),
+            }
 
-        # Списываем 150 звезд за попытку
-        user.balance -= SPIN_COST
+        # Списываем 150 ⭐ за попытку: СНАЧАЛА бонусные, затем основной баланс.
+        # Оба поля меняются в одной транзакции — commit ниже атомарен.
+        if not charge_stars(user, SPIN_COST):
+            return {
+                'status': 'error',
+                'message': 'Недостаточно звезд для прокрута',
+                'new_balance': get_total_stars(user),
+            }
 
         # Каждый платный прокрут пополняет «Невидимый банк».
         pool.bank_balance = float(pool.bank_balance or 0.0) + SPIN_FEE_TO_BANK
@@ -359,7 +504,9 @@ def handle_paid_spin(user_id: int):
                 'status': 'success',
                 'reward_type': 'nft_gift',
                 'amount': 1,
-                'new_balance': round(user.balance, 2),
+                'new_balance': get_total_stars(user),
+                'stars_balance': round(float(user.balance or 0.0), 2),
+                'bonus_stars': round(float(getattr(user, 'bonus_stars', 0.0) or 0.0), 2),
                 'nft': {
                     'item_id': nft['item_id'],
                     'label': nft['label'],
@@ -372,16 +519,20 @@ def handle_paid_spin(user_id: int):
             }
 
         # --- FALLBACK: банк мал — выдаём ТОЛЬКО звёзды, копилка продолжает копить.
-        reward = random.uniform(PAID_SPIN_STARS_MIN, PAID_SPIN_STARS_MAX)
-        user.balance += reward
+        # Округляем до сотых: float-хвосты (149.999999…) ломали проверку баланса
+        # на следующем прокруте («Недостаточно звезд» при 150 на экране).
+        reward = round(random.uniform(PAID_SPIN_STARS_MIN, PAID_SPIN_STARS_MAX), 2)
+        user.balance = round(float(user.balance or 0.0) + reward, 2)
         db.commit()
 
         return {
             'status': 'success',
             'reward_type': 'stars',
-            'amount': round(reward, 2),
-            'new_balance': round(user.balance, 2),
-            'message': f'Вы выиграли +{round(reward, 2)} ⭐. Банк копит на Главный Подарок — крутите еще!',
+            'amount': reward,
+            'new_balance': get_total_stars(user),
+            'stars_balance': round(float(user.balance or 0.0), 2),
+            'bonus_stars': round(float(getattr(user, 'bonus_stars', 0.0) or 0.0), 2),
+            'message': f'Вы выиграли +{reward} ⭐. Банк копит на Главный Подарок — крутите еще!',
         }
     except Exception as e:
         print(f'[PAID SPIN ERROR] {e}')
@@ -573,7 +724,8 @@ def claim_daily_streak(user_id: int) -> dict:
         user.last_streak_date = today
         db.commit()
 
-        new_balance = round(float(user.balance or 0.0), 2)
+        # ЕДИНЫЙ баланс (paid + bonus) — UI синхронизируется по этому полю.
+        new_balance = get_total_stars(user)
         streak_days = int(user.streak_days or 0)
         _log(f'[STREAK] user={user_id} день серии={streak_days} '
              f'награда={reward} Stars баланс={new_balance}')
@@ -704,7 +856,11 @@ def _get_user_payload(user: User) -> dict:
         'id': int(user.id),
         'username': user.username,
         'photo_url': user.photo_url,
-        'balance': round(float(user.balance or 0.0), 2),
+        # balance — ЕДИНЫЙ доступный баланс (paid + bonus): именно его
+        # показывает UI и списывает рулетка, поэтому расхождений не бывает.
+        'balance': get_total_stars(user),
+        'stars_balance': round(float(user.balance or 0.0), 2),
+        'bonus_stars': round(float(getattr(user, 'bonus_stars', 0.0) or 0.0), 2),
         'invite_count': int(user.invite_count or 0),
         'total_referral_earnings': round(float(user.total_referral_earnings or 0.0), 2),
         'referrer_id': user.referrer_id,

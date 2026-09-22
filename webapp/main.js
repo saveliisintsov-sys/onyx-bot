@@ -616,10 +616,10 @@ function closeModalWindow() {
 
 function handleModalAction() {
     if (modalActionType === "claim_daily_reward") {
-        currentStars += 50;
-        localStorage.setItem('onyx_stars', currentStars);
+        // +50 ⭐ начисляет СЕРВЕР в bonus_stars (разово) — клиент больше
+        // не рисует звёзды, которых нет в БД.
+        claimBonusGrant('daily');
         localStorage.setItem('onyx_last_daily_claim', new Date().getTime().toString());
-        if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         closeModalWindow();
     } else if (modalActionType === "subscribe") {
         // Открытие ссылки в новой вкладке
@@ -628,9 +628,8 @@ function handleModalAction() {
         // Обновление состояния подписки
         isSubscribed = true;
         
-        // Начисление награды
-        currentStars += 15;
-        document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
+        // Начисление награды: +15 ⭐ в bonus_stars на СЕРВЕРЕ (разово).
+        claimBonusGrant('subscribe');
         
         // Поиск и обновление кнопки задания "Подписка"
         const subscribeBtn = document.querySelector('.tasks-list .btn-task-action');
@@ -656,14 +655,38 @@ function checkSubscription() {
     return isSubscribed;
 }
 
+// Начисление РАЗОВОГО бонуса на СЕРВЕРЕ (в bonus_stars) + синхронизация UI.
+// Раньше такие награды прибавлялись только в UI (`currentStars += 15`), из-за
+// чего на экране появлялись «фантомные» звёзды: сервер о них не знал и
+// отказывал в платном прокруте («Недостаточно звезд для прокрута»).
+// Теперь источник правды один — POST /api/bonus/claim, а баланс берём
+// из ответа (new_balance = balance + bonus_stars).
+async function claimBonusGrant(grantType) {
+    try {
+        const data = await apiFetch('/api/bonus/claim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ grant: grantType })
+        });
+        if (data && typeof data.new_balance !== 'undefined') {
+            currentStars = Number(data.new_balance) || 0;
+        }
+    } catch (e) {
+        console.warn('Бонус не начислен на сервере:', grantType, e);
+    }
+    if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+    return currentStars;
+}
+
 function performSubscribeTask(btn) {
     if (isSubscribed) {
         openModalWindow("СТАТУС", "Вы уже подписаны на канал ONYX!", "ЗАКРЫТЬ", "close");
         return;
     }
     isSubscribed = true;
-    currentStars += 15;
-    document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
+    // +15 ⭐ начисляет СЕРВЕР в bonus_stars (разово, идемпотентно) — клиент
+    // больше не рисует звёзды, которых нет в БД.
+    claimBonusGrant('subscribe');
     if (btn) {
         btn.innerText = "Готово";
         btn.style.background = "rgba(0, 255, 166, 0.2)";
@@ -928,10 +951,12 @@ function processWin(sector) {
         // Берём точный баланс с сервера (звёзды уже прибавлены на бэкенде)
         if (typeof window.lastSpinResult?.new_balance === 'number') {
             currentStars = window.lastSpinResult.new_balance;
+            if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         } else {
-            currentStars += sector.value;
+            // Локально звёзды НЕ начисляем: выдать их может только сервер
+            // (иначе UI показывал «фантомный» баланс и прокрут отклонялся).
+            if (typeof loadUserBalance === 'function') loadUserBalance();
         }
-        if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
 
         // Задача 1: плашка с точным количеством выпавших звёзд из ответа API.
         // Например: "Вы выиграли +15 ⭐!"
@@ -943,10 +968,11 @@ function processWin(sector) {
     } else if (sector.type === 'ticket') {
         if (typeof window.lastSpinResult?.new_balance === 'number') {
             currentStars = window.lastSpinResult.new_balance;
+            if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         } else {
-            currentStars += 10;
+            // См. выше: баланс — только с сервера, без локальных начислений.
+            if (typeof loadUserBalance === 'function') loadUserBalance();
         }
-        if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         openModalWindow("Вы выиграли!", winMessage, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'nft') {
         // Для NFT-подарка баланс уже списан сервером за прокрут

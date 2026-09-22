@@ -35,6 +35,12 @@ class User(Base):
     username = Column(String, nullable=True)
     photo_url = Column(String, nullable=True)  # Аватар из Telegram (используется в списке рефералов)
     balance = Column(Float, nullable=False, default=0.0)  # Баланс Stars (новый пользователь получает строго 0)
+    # bonus_stars — БОНУСНЫЕ Stars (разовые награды: подписка, промо и т.п.).
+    # Хранятся отдельным «кошельком», но для траты образуют ЕДИНЫЙ баланс:
+    #     total_available = balance + bonus_stars
+    # Приоритет списания: сначала bonus_stars, затем balance
+    # (см. game_logic.get_total_stars / game_logic.charge_stars).
+    bonus_stars = Column(Float, nullable=False, default=0.0)
     invite_count = Column(Integer, default=0)  # Счётчик УСПЕШНЫХ приглашений (+1 за каждого реального друга)
     # --- Referral System (реферальная программа) ---
     # referrer_id — кто пригласил пользователя. NULL = органический трафик.
@@ -58,6 +64,28 @@ class User(Base):
     # --- Daily Streaks (ежедневная серия входов) ---
     streak_days = Column(Integer, default=0, nullable=False)  # Количество подряд идущих дней серии
     last_streak_date = Column(Date, nullable=True)  # Дата ПОСЛЕДНЕГО ПОЛУЧЕНИЯ награды за серию (без времени)
+
+
+class UserBonusGrant(Base):
+    """Журнал РАЗОВЫХ бонусных начислений (анти-абуз для клиентских наград).
+
+    Каждая разовая награда (например, +15 ⭐ за подписку на канал) начисляется
+    в bonus_stars СТРОГО один раз: UNIQUE(user_id, grant_type) — последний
+    рубеж защиты на уровне БД. Даже при двух параллельных запросах
+    /api/bonus/claim вторая вставка упадёт с IntegrityError, и повторного
+    начисления не произойдёт.
+    """
+
+    __tablename__ = 'user_bonus_grants'
+    __table_args__ = (
+        UniqueConstraint('user_id', 'grant_type', name='uq_bonus_grant_user_type'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, ForeignKey('users.id'), index=True, nullable=False)
+    grant_type = Column(String, nullable=False)  # 'subscribe' | 'daily' | ...
+    amount = Column(Float, nullable=False, default=0.0)  # сколько Stars начислено
+    granted_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
 
 
 class JackpotPool(Base):
@@ -249,6 +277,21 @@ def _migrate_existing_tables():
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN last_free_spin_at {col_type}"))
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.last_free_spin_at')
+
+            # bonus_stars — «второй кошелёк»: бонусные Stars, которые можно
+            # тратить наравне с основным балансом (total = balance + bonus_stars).
+            if 'bonus_stars' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE users ADD COLUMN bonus_stars FLOAT DEFAULT 0.0"
+                    ))
+                    # Бэкфилл legacy-строк: NULL -> 0.0, чтобы арифметика
+                    # единого баланса не падала на None.
+                    conn.execute(text(
+                        "UPDATE users SET bonus_stars = 0.0 WHERE bonus_stars IS NULL"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.bonus_stars')
 
             if 'created_at' not in columns:
                 with engine.connect() as conn:
