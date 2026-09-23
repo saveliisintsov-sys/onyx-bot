@@ -187,10 +187,10 @@ def _get_user_record(user_id: int):
             "username": user.username,
             # balance — ЕДИНЫЙ доступный баланс (paid + bonus). UI показывает
             # именно его, поэтому расхождения вида «на экране 156 ⭐, а сервер
-            # отказывает в прокруте на 150» невозможны.
+            # отказывает в прокруте на 150» невозможны. Все звёзды — ЦЕЛЫЕ.
             "balance": get_total_stars(user),
-            "stars_balance": round(float(user.balance or 0.0), 2),
-            "bonus_stars": round(float(getattr(user, "bonus_stars", 0.0) or 0.0), 2),
+            "stars_balance": int(float(user.balance or 0.0)),
+            "bonus_stars": int(float(getattr(user, "bonus_stars", 0.0) or 0.0)),
             "streak_days": streak["streak_days"],
             "can_claim_streak": streak["can_claim_streak"],
             "streak_rewards": streak["streak_rewards"],
@@ -254,9 +254,11 @@ class RegisterUserOut(BaseModel):
     id: int
     username: str | None = None
     photo_url: str | None = None
-    balance: float
-    stars_balance: float = 0.0  # «купленная» часть баланса
-    bonus_stars: float = 0.0    # бонусные Stars (можно тратить наравне)
+    # Все звёзды — ЦЕЛЫЕ числа (никаких 100.89): баланс приводится к int в
+    # game_logic.get_total_stars, а разбивка — здесь.
+    balance: int
+    stars_balance: int = 0  # «купленная» часть баланса
+    bonus_stars: int = 0    # бонусные Stars (можно тратить наравне)
     streak_days: int = 0
     can_claim_streak: bool = False
     streak_rewards: list[int] = []

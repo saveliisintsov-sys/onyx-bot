@@ -236,7 +236,7 @@ async function loadUserBalance(attempts) {
             const data = await apiFetch('/api/user?user_id=' + userId, { method: 'GET' });
 
             if (data && data.status === 'success' && data.user && typeof data.user.balance !== 'undefined') {
-                currentStars = Number(data.user.balance) || 0;
+                currentStars = normalizeStars(data.user.balance);
                 localStorage.setItem('onyx_stars', String(currentStars));
                 if (typeof updateStarsDisplay === 'function') {
                     updateStarsDisplay();
@@ -669,7 +669,7 @@ async function claimBonusGrant(grantType) {
             body: JSON.stringify({ grant: grantType })
         });
         if (data && typeof data.new_balance !== 'undefined') {
-            currentStars = Number(data.new_balance) || 0;
+            currentStars = normalizeStars(data.new_balance);
         }
     } catch (e) {
         console.warn('Бонус не начислен на сервере:', grantType, e);
@@ -764,7 +764,7 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
 
     // 3. Бэкенд одобрил! Синхронизируем локальный баланс с ответом сервера
     if (typeof serverData.new_balance !== 'undefined' && serverData.new_balance !== null) {
-        currentStars = serverData.new_balance;
+        currentStars = normalizeStars(serverData.new_balance);
     } else {
         // Если сервер не вернул баланс, списываем визуально
         currentStars -= price;
@@ -772,7 +772,7 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
     if (typeof updateStarsDisplay === 'function') {
         updateStarsDisplay();
     } else {
-        document.getElementById('stars-value').innerText = currentStars.toLocaleString('ru-RU');
+        document.getElementById('stars-value').innerText = formatStars(currentStars);
     }
     
     if (freeSpinAvailable) {
@@ -950,7 +950,7 @@ function processWin(sector) {
     if (sector.type === 'stars') {
         // Берём точный баланс с сервера (звёзды уже прибавлены на бэкенде)
         if (typeof window.lastSpinResult?.new_balance === 'number') {
-            currentStars = window.lastSpinResult.new_balance;
+            currentStars = normalizeStars(window.lastSpinResult.new_balance);
             if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         } else {
             // Локально звёзды НЕ начисляем: выдать их может только сервер
@@ -961,13 +961,15 @@ function processWin(sector) {
         // Задача 1: плашка с точным количеством выпавших звёзд из ответа API.
         // Например: "Вы выиграли +15 ⭐!"
         const amount = window.lastSpinResult?.amount;
+        // Показываем ЦЕЛОЕ число звёзд (+15, а не +15.66): сервер начисляет
+        // только целые значения, но подстраховываемся от legacy-хвостов.
         const exactStarsMsg = (typeof amount === 'number')
-            ? `Вы выиграли +${Number.isInteger(amount) ? amount : amount.toFixed(2)} ⭐!`
+            ? `Вы выиграли +${normalizeStars(amount)} ⭐!`
             : winMessage;
         openModalWindow("Вы выиграли!", exactStarsMsg, "Забрать приз", "claim_prize", sector);
     } else if (sector.type === 'ticket') {
         if (typeof window.lastSpinResult?.new_balance === 'number') {
-            currentStars = window.lastSpinResult.new_balance;
+            currentStars = normalizeStars(window.lastSpinResult.new_balance);
             if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
         } else {
             // См. выше: баланс — только с сервера, без локальных начислений.
@@ -977,7 +979,7 @@ function processWin(sector) {
     } else if (sector.type === 'nft') {
         // Для NFT-подарка баланс уже списан сервером за прокрут
         if (typeof window.lastSpinResult?.new_balance === 'number') {
-            currentStars = window.lastSpinResult.new_balance;
+            currentStars = normalizeStars(window.lastSpinResult.new_balance);
         }
         if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
 
@@ -1138,15 +1140,31 @@ function closeInventory() {
     if (modal) modal.classList.remove('open');
 }
 
+// Звёзды — ЦЕЛОЧИСЛЕННАЯ валюта: любое значение приводим к int (floor),
+// чтобы на экране никогда не появлялось «100.89 ⭐» (баланс, награды, цены).
+function normalizeStars(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    return Math.max(0, Math.floor(num));
+}
+
+// Готовит число звёзд к показу: всегда целое, с разделителями ("1 250").
+function formatStars(value) {
+    return normalizeStars(value).toLocaleString('ru-RU');
+}
+
 function updateStarsDisplay() {
-    localStorage.setItem('onyx_stars', currentStars);
+    // Единая точка нормализации: после любого обновления currentStars
+    // (ответ сервера, награда, обмен) в UI попадает только целое число.
+    currentStars = normalizeStars(currentStars);
+    localStorage.setItem('onyx_stars', String(currentStars));
     const starsValueElem = document.getElementById('stars-value');
     if (starsValueElem) {
-        starsValueElem.innerText = currentStars.toLocaleString('ru-RU');
+        starsValueElem.innerText = formatStars(currentStars);
     }
     const profileStarsElem = document.getElementById('profile-stars');
     if (profileStarsElem) {
-        profileStarsElem.innerText = currentStars.toLocaleString('ru-RU');
+        profileStarsElem.innerText = formatStars(currentStars);
     }
 }
 
@@ -1322,7 +1340,7 @@ function exchangeItem(id) {
         
         renderInventory();
         
-        openModalWindow("ОБМЕН ЗАВЕРШЕН", `Предмет ${item.label} успешно обменен на ${value} ⭐️!`, "ОТЛИЧНО", "close");
+        openModalWindow("ОБМЕН ЗАВЕРШЕН", `Предмет ${item.label} успешно обменен на ${normalizeStars(value)} ⭐️!`, "ОТЛИЧНО", "close");
     }
 }
 
@@ -1472,7 +1490,7 @@ async function initiatePayment(amount) {
                     } else {
                         const starsValElem = document.getElementById('stars-value');
                         if (starsValElem) {
-                            starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+                            starsValElem.innerText = formatStars(currentStars);
                         }
                     }
                     openModalWindow("УСПЕШНО", `Оплата прошла успешно! +${amount} Stars начислены.`, "ОТЛИЧНО", "close");
@@ -1492,7 +1510,7 @@ async function initiatePayment(amount) {
             } else {
                 const starsValElem = document.getElementById('stars-value');
                 if (starsValElem) {
-                    starsValElem.innerText = currentStars.toLocaleString('ru-RU');
+                    starsValElem.innerText = formatStars(currentStars);
                 }
             }
             openModalWindow("УСПЕШНО", `[DEMO] Оплата прошла успешно! +${amount} Stars начислены.`, "ОТЛИЧНО", "close");
@@ -1562,7 +1580,7 @@ function updateProfileData() {
         avatarElem.src = avatarUrl;
     }
     if (starsElem) {
-        starsElem.innerText = currentStars.toLocaleString('ru-RU');
+        starsElem.innerText = formatStars(currentStars);
     }
     if (refCountElem) {
         const count = localStorage.getItem('onyx_referral_count') || '0';
@@ -2162,7 +2180,7 @@ async function loadStreakState() {
         const data = await apiFetch('/api/user/me', { method: 'GET' });
         if (data && data.status === 'success' && data.user) {
             if (typeof data.user.balance !== 'undefined') {
-                currentStars = Number(data.user.balance) || 0;
+                currentStars = normalizeStars(data.user.balance);
                 localStorage.setItem('onyx_stars', String(currentStars));
                 updateStarsDisplay();
             }
@@ -2225,7 +2243,7 @@ async function claimStreak() {
         streakStateLoaded = true;
 
         if (typeof data.new_balance !== 'undefined') {
-            currentStars = Number(data.new_balance) || 0;
+            currentStars = normalizeStars(data.new_balance);
             localStorage.setItem('onyx_stars', String(currentStars));
             updateStarsDisplay();
         }
