@@ -10,6 +10,7 @@ import os
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -60,6 +61,12 @@ class User(Base):
     # (каждые REFERRAL_MILESTONE_STEP друзей = бесплатный прокрут).
     referral_milestones_claimed = Column(Integer, nullable=False, default=0)
     last_free_spin_at = Column(DateTime, nullable=True, default=None)  # Время последнего бесплатного прокрута (лимит 24ч)
+    # last_spin_notified — True, если игроку УЖЕ отправлен персональный push
+    # «бесплатный прокрут готов». Сбрасывается в False при каждом успешном
+    # free spin (game_logic.handle_free_spin), поэтому напоминание приходит
+    # максимум один раз за 24-часовое окно. Фоновую рассылку выполняет
+    # APScheduler-задача в broadcast_engine (_free_spin_reminder_job).
+    last_spin_notified = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)  # Дата регистрации
     # --- Daily Streaks (ежедневная серия входов) ---
     streak_days = Column(Integer, default=0, nullable=False)  # Количество подряд идущих дней серии
@@ -292,6 +299,30 @@ def _migrate_existing_tables():
                     ))
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка users.bonus_stars')
+
+            # last_spin_notified — флаг «push о готовом бесплатном прокруте
+            # уже отправлен». NOT NULL BOOLEAN: 0 = можно уведомлять.
+            if 'last_spin_notified' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE users ADD COLUMN last_spin_notified BOOLEAN DEFAULT 0"
+                    ))
+                    # Бэкфилл существующих строк: NULL -> 0 (иначе фильтр
+                    # «ещё не уведомлён» не сработает в SQLite/Postgres).
+                    conn.execute(text(
+                        "UPDATE users SET last_spin_notified = 0 "
+                        "WHERE last_spin_notified IS NULL"
+                    ))
+                    # Legacy-совместимость: если напоминание уже уходило через
+                    # standalone-скрипт send_reminders.py (free_spin_reminder_sent),
+                    # не дублируем его после деплоя этой миграции.
+                    if 'free_spin_reminder_sent' in columns:
+                        conn.execute(text(
+                            "UPDATE users SET last_spin_notified = 1 "
+                            "WHERE free_spin_reminder_sent = 1"
+                        ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка users.last_spin_notified')
 
             if 'created_at' not in columns:
                 with engine.connect() as conn:

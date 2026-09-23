@@ -40,8 +40,9 @@ from database import SessionLocal, User, get_db, init_db
 # Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
 # (+ расширенный контекст с проверенным start_param для реферальных эндпоинтов)
 from security import AuthContext, get_auth_context, get_current_user
-# Broadcast engine: ежечасные напоминания free spin + рассылка промо
-from broadcast_engine import broadcast_promo, start_scheduler
+# Broadcast engine: персональные push-напоминания о free spin (каждые 15 минут)
+# + промо-рассылка по всем игрокам
+from broadcast_engine import broadcast_promo, start_scheduler, stop_scheduler_async
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -584,7 +585,20 @@ async def on_startup():
     # (помимо инициализации при импорте database.py).
     await asyncio.to_thread(init_db)
     print("🤖 Бот и API успешно запущены в едином процессе!")
-    # Запускаем ежечасный APScheduler (напоминания free spin)
+    # Запускаем APScheduler: каждые 15 минут проверяем, у кого истёк 24h-кулдаун
+    # бесплатного прокрута, и шлём персональный push. Вызов НЕ блокирует старт:
+    # планировщик только регистрирует job, отправка идёт в фоне.
     start_scheduler(bot)
     # Запускаем бота в отдельной задаче (не блокирует event loop FastAPI)
     asyncio.create_task(dp.start_polling(bot))
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    """Корректно гасим APScheduler при остановке сервера.
+
+    Используем async-вариант: APScheduler 3.11 применяет shutdown только
+    после такта event loop, поэтому без await задачи планировщика могли бы
+    не завершиться до закрытия loop (шумные ошибки в логах при деплое).
+    """
+    await stop_scheduler_async()

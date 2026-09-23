@@ -390,8 +390,18 @@ def handle_free_spin(user_id: int):
         reward = float(random.randint(FREE_SPIN_MIN_STARS, FREE_SPIN_MAX_STARS))
         credit_stars(user, reward)
         user.last_free_spin_at = now
-        # Сброс флага напоминания: пользователь уже использовал спин,
-        # следующее напоминание сработает только после следующего 24h-окна.
+        # Сброс флагов напоминания: спин использован, поэтому следующий push
+        # («прокрут снова готов») станет возможным только после истечения
+        # нового 24-часового окна.
+        #   last_spin_notified      — основной флаг (читает APScheduler
+        #                             в broadcast_engine._free_spin_reminder_job);
+        #   free_spin_reminder_sent — legacy-флаг standalone-скрипта
+        #                             send_reminders.py (колонки нет в модели,
+        #                             присваивание безвредно, если её нет в БД).
+        try:
+            user.last_spin_notified = False
+        except Exception:
+            pass  # колонка отсутствует в очень старых БД — игнорируем
         try:
             user.free_spin_reminder_sent = 0
         except Exception:
