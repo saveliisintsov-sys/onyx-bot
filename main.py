@@ -43,6 +43,8 @@ from security import AuthContext, get_auth_context, get_current_user
 # Broadcast engine: персональные push-напоминания о free spin (каждые 15 минут)
 # + промо-рассылка по всем игрокам
 from broadcast_engine import broadcast_promo, start_scheduler, stop_scheduler_async
+# Админ-панель: доступ строго по Telegram ID (X-Telegram-Id + подписанный initData)
+from admin_router import admin_router
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -575,7 +577,19 @@ async def api_broadcast(
 
 
 # ---------------------------------------------------------------------------
-# 5. Запуск бота + APScheduler при старте FastAPI
+# 5. Админ-панель (доступ строго по Telegram ID 6088705085)
+# ---------------------------------------------------------------------------
+# Роутер защищён зависимостью require_admin (X-Telegram-Id + подпись initData).
+# Регистрируем два префикса по принятой в проекте схеме:
+#   /admin/*      — прямой доступ к бэкенду (dev, docker network);
+#   /api/admin/*  — прод через nginx (он срезает /api/ при проксировании,
+#                   поэтому нужен и «голый» вариант).
+app.include_router(admin_router)
+app.include_router(admin_router, prefix="/api", include_in_schema=False)
+
+
+# ---------------------------------------------------------------------------
+# 6. Запуск бота + APScheduler при старте FastAPI
 # ---------------------------------------------------------------------------
 
 @app.on_event("startup")

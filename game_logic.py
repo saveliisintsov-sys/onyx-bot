@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from database import (
     JackpotPool,
     ReferralTransaction,
+    RouletteItemConfig,
     Session,
     SessionLocal,
     User,
@@ -431,12 +432,55 @@ def handle_free_spin(user_id: int):
         db.close()
 
 
-def _pick_grand_prize(bank_balance: float) -> dict:
+def get_roulette_config(db) -> tuple[dict, set]:
+    """Читает настройки рулетки из админ-таблицы roulette_items.
+
+    Возвращает (weights, disabled):
+        weights  — {item_key: drop_weight} для АКТИВНЫХ предметов с весом > 0;
+        disabled — set(item_key) выключенных предметов (is_active=False).
+
+    Пустой weights означает «веса не настроены» -> вызывающий код использует
+    прежний равномерный выбор (random.choice). Сбой чтения конфига НЕ должен
+    ломать платный прокрут, поэтому все ошибки глушатся и логируются.
+    """
+    if db is None:
+        return {}, set()
+
+    try:
+        rows = db.query(RouletteItemConfig).all()
+    except Exception as exc:
+        _log(f'[ROULETTE CONFIG][WARN] не удалось прочитать веса: {exc}')
+        return {}, set()
+
+    weights, disabled = {}, set()
+    for row in rows:
+        key = getattr(row, 'item_key', None)
+        if not key:
+            continue
+        if not bool(getattr(row, 'is_active', True)):
+            disabled.add(key)
+            continue
+        try:
+            weight = float(getattr(row, 'drop_weight', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            weight = 0.0
+        if weight > 0:
+            weights[key] = weight
+    return weights, disabled
+
+
+def _pick_grand_prize(bank_balance: float, db=None) -> dict:
     """Выбирает доступный к выдаче NFT на основе баланса «Невидимого банка».
 
     Доступен только тот NFT, чья цена с маржой (+20%) не превышает bank_balance:
         Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR
-    Среди доступных кандидатов выбирается случайный.
+
+    ВЕСА (админка, применяются «на лету»):
+      - предметы с is_active=False не выпадают НИКОГДА;
+      - среди оставшихся выбор взвешенный: шанс = drop_weight / сумма весов;
+      - если веса не настроены (таблица пуста/все нули) — прежний равномерный
+        random.choice, т.е. поведение без админки не меняется.
+
     Если кандидатов нет — возвращает None (срабатывает fallback на звёзды).
     """
     eligible = [
@@ -445,6 +489,18 @@ def _pick_grand_prize(bank_balance: float) -> dict:
     ]
     if not eligible:
         return None
+
+    weights, disabled = get_roulette_config(db)
+    if disabled:
+        eligible = [g for g in eligible if g['item_id'] not in disabled]
+        if not eligible:
+            return None
+
+    if weights:
+        picked_weights = [weights.get(g['item_id'], 0.0) for g in eligible]
+        if sum(picked_weights) > 0:
+            return random.choices(eligible, weights=picked_weights, k=1)[0]
+
     return random.choice(eligible)
 
 
@@ -514,8 +570,9 @@ def handle_paid_spin(user_id: int):
 
         bank_balance = float(pool.bank_balance)
 
-        # Доступные к выдаче NFT (по бюджету банка с маржой 1.20).
-        nft = _pick_grand_prize(bank_balance)
+        # Доступные к выдаче NFT (по бюджету банка с маржой 1.20) + веса из
+        # админ-конфигурации roulette_items (применяются «на лету»).
+        nft = _pick_grand_prize(bank_balance, db)
 
         if nft is not None:
             # Платим номинальную стоимость NFT из банка (не уходим в минус).

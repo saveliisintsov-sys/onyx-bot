@@ -404,6 +404,18 @@
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                             </div>
                         </button>
+
+                        <!-- 👑 ADMIN PANEL: кнопка скрыта по умолчанию и показывается
+                             из main.js (initAdminPanel) ТОЛЬКО если Telegram ID игрока
+                             равен разрешённому. Это лишь UX-гейт: реальная проверка —
+                             на бэкенде (X-Telegram-Id + подпись initData, иначе 403). -->
+                        <button class="tg-menu-item tg-menu-item-admin" id="admin-menu-item" style="display: none;" onclick="openAdminModal()">
+                            <div class="tg-menu-icon admin-crown-icon">👑</div>
+                            <span class="tg-menu-text">Admin Panel</span>
+                            <div class="tg-menu-arrow">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                            </div>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -442,6 +454,69 @@
                     </div>
                 </div>
             </button>
+        </div>
+    </div>
+
+    <!-- ============================================================
+         👑 ADMIN PANEL (доступ строго для Telegram ID 6088705085)
+         Модалка показывается только админу (main.js: initAdminPanel).
+         Все запросы уходят с заголовками X-Telegram-Id + X-Telegram-Init-Data,
+         сервер проверяет оба (admin_router.require_admin -> 403 иначе).
+         ============================================================ -->
+    <div id="admin-modal" class="admin-modal" style="display: none;" onclick="closeAdminModal()">
+        <div class="admin-modal-content" onclick="event.stopPropagation()">
+            <div class="admin-modal-header">
+                <h3>👑 ADMIN PANEL</h3>
+                <button class="btn-close-modal" onclick="closeAdminModal()">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+
+            <div class="admin-tabs">
+                <button class="admin-tab active" id="admin-tab-btn-stats" onclick="switchAdminTab('stats')">📊 Статистика</button>
+                <button class="admin-tab" id="admin-tab-btn-chances" onclick="switchAdminTab('chances')">🎰 Шансы</button>
+                <button class="admin-tab" id="admin-tab-btn-grant" onclick="switchAdminTab('grant')">👤 Выдать</button>
+            </div>
+
+            <!-- Вкладка 1: статистика -->
+            <div class="admin-tab-panel active" id="admin-tab-stats">
+                <div class="admin-stats-grid">
+                    <div class="admin-stat-card">
+                        <span class="admin-stat-label">Всего игроков</span>
+                        <span class="admin-stat-value" id="admin-stat-users">—</span>
+                    </div>
+                    <div class="admin-stat-card">
+                        <span class="admin-stat-label">Stars в экономике</span>
+                        <span class="admin-stat-value" id="admin-stat-stars">—</span>
+                    </div>
+                    <div class="admin-stat-card">
+                        <span class="admin-stat-label">Активны за 24ч</span>
+                        <span class="admin-stat-value" id="admin-stat-active">—</span>
+                    </div>
+                </div>
+                <button class="admin-btn" onclick="loadAdminStats()">🔄 Обновить</button>
+            </div>
+
+            <!-- Вкладка 2: шансы рулетки -->
+            <div class="admin-tab-panel" id="admin-tab-chances">
+                <div class="admin-hint">Вес относительный (не проценты). 0 = предмет не выпадает.</div>
+                <div id="admin-chances-list" class="admin-chances-list">
+                    <div class="admin-hint">Загрузка…</div>
+                </div>
+                <button class="admin-btn" onclick="loadAdminChances()">🔄 Обновить список</button>
+            </div>
+
+            <!-- Вкладка 3: выдача Stars -->
+            <div class="admin-tab-panel" id="admin-tab-grant">
+                <label class="admin-field-label" for="admin-grant-user">Telegram ID игрока</label>
+                <input id="admin-grant-user" class="admin-input" type="number" inputmode="numeric" placeholder="123456789">
+                <label class="admin-field-label" for="admin-grant-amount">Сумма Stars</label>
+                <input id="admin-grant-amount" class="admin-input" type="number" inputmode="numeric" placeholder="100">
+                <label class="admin-field-label" for="admin-grant-reason">Причина (для логов)</label>
+                <input id="admin-grant-reason" class="admin-input" type="text" maxlength="200" placeholder="ивент / компенсация бага">
+                <button class="admin-btn admin-btn-primary" id="admin-grant-btn" onclick="adminGrantStars()">💎 Выдать Stars</button>
+                <div class="admin-hint" id="admin-grant-result"></div>
+            </div>
         </div>
     </div>
 

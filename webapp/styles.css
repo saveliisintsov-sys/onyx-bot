@@ -2566,3 +2566,252 @@ body {
     transform: scale(0.96);
     background: rgba(255, 255, 255, 0.14);
 }
+
+/* ============================================================
+   👑 ADMIN PANEL (модалка админки; кнопка видна только админу)
+   Цвета берём из CSS-переменных Telegram с фолбэком на палитру Onyx:
+   если тема не передана (браузер/старый клиент), используется
+   тёмная неоновая схема проекта.
+   ============================================================ */
+
+.tg-menu-item-admin {
+    border-color: rgba(168, 85, 247, 0.35);
+}
+
+.admin-crown-icon {
+    font-size: 20px;
+    line-height: 1;
+}
+
+.admin-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+
+.admin-modal-content {
+    width: 100%;
+    max-width: 460px;
+    max-height: 86vh;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 18px;
+    border-radius: 20px;
+    color: var(--tg-theme-text-color, #ffffff);
+    background: var(--tg-theme-bg-color, rgba(25, 20, 40, 0.96));
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+}
+
+.admin-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+}
+
+.admin-modal-header h3 {
+    margin: 0;
+    font-family: 'Syncopate', sans-serif;
+    font-size: 15px;
+    letter-spacing: 1.5px;
+    color: var(--tg-theme-text-color, #ffffff);
+}
+
+.admin-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+}
+
+.admin-tab {
+    flex: 1;
+    padding: 9px 6px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.6));
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+    transition: background 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.admin-tab.active {
+    color: var(--tg-theme-button-text-color, #ffffff);
+    background: linear-gradient(135deg, rgba(168, 85, 247, 0.85), rgba(99, 102, 241, 0.85));
+    border-color: rgba(168, 85, 247, 0.9);
+}
+
+.admin-tab-panel {
+    display: none;
+}
+
+.admin-tab-panel.active {
+    display: block;
+}
+
+.admin-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.admin-stat-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 8px;
+    border-radius: 14px;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.admin-stat-label {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.55));
+}
+
+.admin-stat-value {
+    font-size: 18px;
+    font-weight: 900;
+    color: #a855f7;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-hint {
+    margin: 8px 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.55));
+}
+
+.admin-hint.is-error { color: #ff6b81; }
+.admin-hint.is-success { color: #00ffa6; }
+
+.admin-btn {
+    width: 100%;
+    margin-top: 8px;
+    padding: 12px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+    transition: background 0.2s, transform 0.1s;
+}
+
+.admin-btn:active { transform: scale(0.97); background: rgba(255, 255, 255, 0.16); }
+.admin-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.admin-btn-primary {
+    background: linear-gradient(135deg, #a855f7, #6366f1);
+    border-color: rgba(168, 85, 247, 0.8);
+}
+
+.admin-chances-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.admin-chance-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.admin-chance-row.is-disabled { opacity: 0.45; }
+
+.admin-chance-name {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.admin-chance-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--tg-theme-text-color, #ffffff);
+}
+
+.admin-chance-percent {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #00ffa6;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-input {
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 10px;
+    padding: 11px 12px;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--tg-theme-text-color, #ffffff);
+    background: var(--tg-theme-secondary-bg-color, rgba(255, 255, 255, 0.06));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    outline: none;
+}
+
+.admin-input:focus {
+    border-color: rgba(168, 85, 247, 0.8);
+    box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.15);
+}
+
+.admin-weight-input {
+    width: 74px;
+    margin-bottom: 0;
+    text-align: center;
+}
+
+.admin-save-btn {
+    width: auto;
+    margin-top: 0;
+    padding: 9px 12px;
+    font-size: 11px;
+}
+
+.admin-field-label {
+    display: block;
+    margin: 0 0 6px 2px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.5));
+}
+
+@media (max-width: 380px) {
+    .admin-stats-grid { grid-template-columns: 1fr; }
+}

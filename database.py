@@ -232,6 +232,48 @@ def get_db():
         db.close()
 
 
+# ============================================================
+# КОНФИГУРАЦИЯ ПРЕДМЕТОВ РУЛЕТКИ (управляется из админ-панели)
+# ============================================================
+# item_key повторяет item_id из game_logic.NFT_GIFTS (там же цены и картинки),
+# name — человекочитаемое имя для админки. Дублирование ключей здесь намеренное:
+# database.py НЕ может импортировать game_logic (game_logic импортирует database
+# -> получился бы циклический импорт). Согласованность списков проверяет
+# data/_chk_admin.py: множества item_key обязаны совпадать с NFT_GIFTS.
+DEFAULT_ROULETTE_ITEMS = [
+    {'item_key': 'candycane', 'name': 'Candy Cane', 'drop_weight': 10.0},
+    {'item_key': 'valentine_box', 'name': 'Valentine Box', 'drop_weight': 10.0},
+    {'item_key': 'tama_gadget', 'name': 'Tama Gadget', 'drop_weight': 10.0},
+    {'item_key': 'diamond_ring', 'name': 'Diamond Ring', 'drop_weight': 10.0},
+    {'item_key': 'snoop_cigar', 'name': 'Snoop Cigar', 'drop_weight': 10.0},
+    {'item_key': 'snake_box', 'name': 'Snake Box', 'drop_weight': 10.0},
+    {'item_key': 'evil_eye', 'name': 'Evil Eye', 'drop_weight': 10.0},
+]
+
+
+class RouletteItemConfig(Base):
+    """Настройка выпадения предметов рулетки (источник правды для весов).
+
+    drop_weight — ОТНОСИТЕЛЬНЫЙ вес (не проценты): шанс предмета =
+    weight / сумма весов всех АКТИВНЫХ предметов, доступных по бюджету банка.
+    Одинаковые веса = прежнее равномерное поведение (random.choice).
+
+    is_active=False — «выключатель»: предмет не выпадает вообще, даже если
+    веса остальных не менялись.
+
+    Изменения из админки применяются «на лету»: game_logic._pick_grand_prize
+    читает веса из этой таблицы при каждом платном прокруте (см. также
+    admin_router.update_chance).
+    """
+    __tablename__ = 'roulette_items'
+
+    id = Column(Integer, primary_key=True)
+    item_key = Column(String, unique=True, nullable=False)  # = item_id из NFT_GIFTS
+    name = Column(String, nullable=False)
+    drop_weight = Column(Float, nullable=False, default=10.0)
+    is_active = Column(Boolean, nullable=False, default=True)
+
+
 def init_db():
     """Инициализация таблиц базы данных + лёгкая миграция без потери данных."""
     # ВАЖНО: create_all создает ТОЛЬКО отсутствующие таблицы.
@@ -239,6 +281,7 @@ def init_db():
     Base.metadata.create_all(engine)
     _migrate_existing_tables()
     _seed_defaults()
+    _seed_roulette_items()
 
 
 def _seed_defaults():
@@ -263,6 +306,37 @@ def _seed_defaults():
             db.close()
     except Exception as e:
         print(f'[DB SEED ERROR] {e}')
+
+
+def _seed_roulette_items():
+    """Создаёт недостающие записи конфигурации рулетки (идемпотентно).
+
+    ВАЖНО: сидер НИКОГДА не перезаписывает существующие записи — иначе рестарт
+    сервера затирал бы веса, выставленные админом. Добавляются только те
+    item_key, которых в таблице ещё нет (например, после расширения каталога).
+    """
+    try:
+        db = SessionLocal()
+        try:
+            existing = {key for (key,) in db.query(RouletteItemConfig.item_key).all()}
+            added = 0
+            for item in DEFAULT_ROULETTE_ITEMS:
+                if item['item_key'] in existing:
+                    continue
+                db.add(RouletteItemConfig(
+                    item_key=item['item_key'],
+                    name=item['name'],
+                    drop_weight=float(item['drop_weight']),
+                    is_active=True,
+                ))
+                added += 1
+            if added:
+                db.commit()
+                print(f'[DB SEED] Добавлено предметов рулетки: {added}')
+        finally:
+            db.close()
+    except Exception as e:
+        print(f'[DB SEED ERROR] roulette_items: {e}')
 
 
 def _migrate_existing_tables():
@@ -422,6 +496,12 @@ def _migrate_existing_tables():
         if 'referral_transactions' not in inspector.get_table_names():
             Base.metadata.create_all(engine, tables=[ReferralTransaction.__table__])
             print('[DB MIGRATION] Создана таблица referral_transactions')
+
+        # 0c. Таблица конфигурации предметов рулетки (админ-панель).
+        #     create_all создаёт её для новых БД; явная страховка — для старых.
+        if 'roulette_items' not in inspector.get_table_names():
+            Base.metadata.create_all(engine, tables=[RouletteItemConfig.__table__])
+            print('[DB MIGRATION] Создана таблица roulette_items')
 
         # 1. Невидимый банк в таблице jackpot_pool
         if 'jackpot_pool' in inspector.get_table_names():

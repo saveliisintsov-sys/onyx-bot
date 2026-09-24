@@ -2676,3 +2676,288 @@ window.renderReferralScreen = renderReferralScreen;
 window.copyReferralLink = copyReferralLink;
 window.shareReferralLink = shareReferralLink;
 window.claimReferralMilestone = claimReferralMilestone;
+
+// ==========================================================
+// 👑 ADMIN PANEL — доступ ТОЛЬКО для Telegram ID 6088705085
+// Источник правды — бэкенд (admin_router.require_admin):
+//   * заголовок X-Telegram-Id обязателен, иначе 403;
+//   * тот же ID обязан совпасть с user_id из ПОДПИСАННОГО initData
+//     (HMAC-SHA256) — иначе 403, поэтому одного заголовка мало;
+//   * выдача Stars — атомарно (bonus_stars, одна транзакция).
+// Здесь только UX-гейт: кнопка в профиле + модалка с 3 вкладками.
+// ==========================================================
+
+const ADMIN_TELEGRAM_ID = 6088705085;
+const ADMIN_API_BASE = '/api/admin';
+
+/** Telegram ID текущего пользователя (null — вне Telegram/демо-режим). */
+function getTelegramUserId() {
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        const id = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id;
+        const numeric = Number(id);
+        return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/** true, если открыт аккаунт администратора (UX-гейт, НЕ защита). */
+function isAdminUser() {
+    return getTelegramUserId() === ADMIN_TELEGRAM_ID;
+}
+
+/** Уведомление админки (устойчиво к отсутствию хелперов тостов). */
+function adminNotify(text) {
+    try {
+        if (typeof showStreakToast === 'function') { showStreakToast(text); return; }
+    } catch (e) { /* ignore */ }
+    try {
+        if (typeof showToast === 'function') { showToast(text); return; }
+    } catch (e) { /* ignore */ }
+    console.log('[ADMIN]', text);
+}
+
+/** Тактильный отклик Telegram (если доступен). */
+function adminHaptic(style) {
+    try {
+        const hf = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback;
+        if (hf && typeof hf.impactOccurred === 'function') hf.impactOccurred(style || 'light');
+    } catch (e) { /* ignore */ }
+}
+
+/** Показывает кнопку «👑 Admin Panel» в профиле только админу. */
+function initAdminPanel() {
+    const button = document.getElementById('admin-menu-item');
+    if (!button) return;
+    if (!isAdminUser()) {
+        button.style.display = 'none';
+        return;
+    }
+    button.style.display = '';
+}
+
+/**
+ * fetch для /api/admin/*: добавляет обязательный X-Telegram-Id и initData.
+ * Ошибки FastAPI ({detail} / {message}) превращает в Error с понятным текстом.
+ */
+async function adminFetch(path, options) {
+    const opts = Object.assign({}, options || {});
+    const uid = getTelegramUserId();
+    const extra = Object.assign({
+        'X-Telegram-Id': uid === null ? '' : String(uid),
+    }, (options && options.headers) || {});
+    opts.headers = apiHeaders(extra);
+
+    let response;
+    try {
+        response = await fetch(ADMIN_API_BASE + path, opts);
+    } catch (e) {
+        throw new Error('Сервер недоступен. Проверьте соединение.');
+    }
+
+    let data = null;
+    try { data = await response.json(); } catch (e) { data = null; }
+
+    if (!response.ok) {
+        let message = 'HTTP ' + response.status;
+        if (data) {
+            const raw = data.detail || data.message;
+            if (typeof raw === 'string' && raw) message = raw;
+            else if (Array.isArray(raw) && raw.length) {
+                message = raw.map(function (d) { return (d && d.msg) ? d.msg : ''; }).join('; ') || message;
+            }
+        }
+        throw new Error(message);
+    }
+    return data || {};
+}
+
+/** Открывает модалку админки (только для админа). */
+function openAdminModal() {
+    if (!isAdminUser()) {
+        adminNotify('Доступ только для администратора');
+        return;
+    }
+    const modal = document.getElementById('admin-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    adminHaptic('light');
+    switchAdminTab('stats');
+}
+
+/** Закрывает модалку админки. */
+function closeAdminModal() {
+    const modal = document.getElementById('admin-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+/** Переключение вкладок: 📊 статистика / 🎰 шансы / 👤 выдача Stars. */
+function switchAdminTab(tabName) {
+    const tabs = ['stats', 'chances', 'grant'];
+    tabs.forEach(function (name) {
+        const button = document.getElementById('admin-tab-btn-' + name);
+        const panel = document.getElementById('admin-tab-' + name);
+        const active = name === tabName;
+        if (button) button.classList.toggle('active', active);
+        if (panel) panel.classList.toggle('active', active);
+    });
+    if (tabName === 'chances') loadAdminChances();
+    if (tabName === 'stats') loadAdminStats();
+}
+
+/** Подпись под блоком: обычная / ошибка / успех. */
+function adminSetHint(elementId, text, kind) {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    el.innerText = text || '';
+    el.classList.remove('is-error', 'is-success');
+    if (kind === 'error') el.classList.add('is-error');
+    if (kind === 'success') el.classList.add('is-success');
+}
+
+/** GET /api/admin/stats -> 3 карточки. */
+async function loadAdminStats() {
+    const usersEl = document.getElementById('admin-stat-users');
+    const starsEl = document.getElementById('admin-stat-stars');
+    const activeEl = document.getElementById('admin-stat-active');
+    if (usersEl) usersEl.innerText = '…';
+    if (starsEl) starsEl.innerText = '…';
+    if (activeEl) activeEl.innerText = '…';
+
+    try {
+        const data = await adminFetch('/stats');
+        if (usersEl) usersEl.innerText = formatStars(data.total_users);
+        if (starsEl) starsEl.innerText = formatStars(data.total_stars_in_economy);
+        if (activeEl) activeEl.innerText = formatStars(data.active_24h);
+    } catch (e) {
+        if (usersEl) usersEl.innerText = '—';
+        if (starsEl) starsEl.innerText = '—';
+        if (activeEl) activeEl.innerText = '—';
+        adminNotify('Админка: ' + e.message);
+    }
+}
+
+/** GET /api/admin/chances -> список лута с весами. */
+async function loadAdminChances() {
+    const list = document.getElementById('admin-chances-list');
+    if (list) list.innerHTML = '<div class="admin-hint">Загрузка…</div>';
+    try {
+        const data = await adminFetch('/chances');
+        renderAdminChances(data.items || []);
+    } catch (e) {
+        if (list) list.innerHTML = '<div class="admin-hint is-error">' + escapeHtml(e.message) + '</div>';
+    }
+}
+
+/** Отрисовка лута: название, текущий % и инпут веса + кнопка сохранения. */
+function renderAdminChances(items) {
+    const list = document.getElementById('admin-chances-list');
+    if (!list) return;
+    if (!items.length) {
+        list.innerHTML = '<div class="admin-hint">Список пуст: предметы сидируются при старте бэкенда.</div>';
+        return;
+    }
+    list.innerHTML = items.map(function (item) {
+        const name = escapeHtml(item.name || item.item_key || '—');
+        const key = escapeHtml(item.item_key || '');
+        const percent = Number(item.chance_percent) || 0;
+        const weight = Number(item.drop_weight) || 0;
+        const rowClass = item.is_active ? 'admin-chance-row' : 'admin-chance-row is-disabled';
+        return '<div class="' + rowClass + '">' +
+            '<div class="admin-chance-name">' +
+            '<span class="admin-chance-title">' + name + '</span>' +
+            '<span class="admin-chance-percent">' + percent.toFixed(2) + '% • ' + key + '</span>' +
+            '</div>' +
+            '<input class="admin-input admin-weight-input" id="admin-weight-' + item.id + '"' +
+            ' type="number" min="0" step="1" value="' + weight + '">' +
+            '<button class="admin-btn admin-save-btn" onclick="saveAdminChance(' + item.id + ')">💾</button>' +
+            '</div>';
+    }).join('');
+}
+
+/** POST /api/admin/update-chance — сохранить вес (применяется сразу). */
+async function saveAdminChance(itemId) {
+    const input = document.getElementById('admin-weight-' + itemId);
+    if (!input) return;
+    const weight = Number(input.value);
+    if (!Number.isFinite(weight) || weight < 0) {
+        adminNotify('Вес должен быть числом ≥ 0');
+        return;
+    }
+    try {
+        const data = await adminFetch('/update-chance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item_id: itemId, new_weight: weight }),
+        });
+        renderAdminChances(data.items || []);
+        adminHaptic('medium');
+        adminNotify('Вес сохранён: ' + weight);
+    } catch (e) {
+        adminNotify('Ошибка: ' + e.message);
+    }
+}
+
+/** POST /api/admin/grant-stars — атомарная выдача Stars игроку. */
+async function adminGrantStars() {
+    const userEl = document.getElementById('admin-grant-user');
+    const amountEl = document.getElementById('admin-grant-amount');
+    const reasonEl = document.getElementById('admin-grant-reason');
+    const button = document.getElementById('admin-grant-btn');
+
+    const targetUserId = Number(userEl && userEl.value);
+    const amount = Number(amountEl && amountEl.value);
+    const reason = ((reasonEl && reasonEl.value) || '').trim();
+
+    if (!Number.isFinite(targetUserId) || targetUserId <= 0) {
+        adminSetHint('admin-grant-result', 'Укажите корректный Telegram ID игрока', 'error');
+        return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+        adminSetHint('admin-grant-result', 'Сумма должна быть больше 0', 'error');
+        return;
+    }
+
+    if (button) button.disabled = true;
+    adminSetHint('admin-grant-result', 'Отправка…', '');
+
+    try {
+        const data = await adminFetch('/grant-stars', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target_user_id: targetUserId, amount: amount, reason: reason }),
+        });
+        adminSetHint(
+            'admin-grant-result',
+            '✅ ' + (data.message || 'Начислено') + '. Баланс игрока: ' + formatStars(data.new_balance) + ' ⭐',
+            'success'
+        );
+        if (amountEl) amountEl.value = '';
+        adminHaptic('medium');
+        loadAdminStats();
+    } catch (e) {
+        adminSetHint('admin-grant-result', '❌ ' + e.message, 'error');
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+// --- Экспорт в window: inline-обработчики index.html ищут функции глобально ---
+window.initAdminPanel = initAdminPanel;
+window.isAdminUser = isAdminUser;
+window.openAdminModal = openAdminModal;
+window.closeAdminModal = closeAdminModal;
+window.switchAdminTab = switchAdminTab;
+window.loadAdminStats = loadAdminStats;
+window.loadAdminChances = loadAdminChances;
+window.saveAdminChance = saveAdminChance;
+window.adminGrantStars = adminGrantStars;
+
+// Показываем кнопку «👑 Admin Panel» сразу при старте (если это админ).
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAdminPanel);
+} else {
+    initAdminPanel();
+}
+
