@@ -2458,11 +2458,17 @@ async function loadReferralStats() {
 function renderReferralScreen(data) {
     if (!data) return;
 
-    // --- Hero stats
+    // --- Hero stats (спецификация: count + total_earned_stars;
+    //     total_invited/total_earned — обратная совместимость)
     const friendsEl = document.getElementById('ref-total-friends');
     const earnedEl = document.getElementById('ref-total-earned');
-    if (friendsEl) friendsEl.textContent = String(data.total_invited || 0);
-    if (earnedEl) earnedEl.textContent = Math.round(Number(data.total_earned) || 0);
+    const friendsCount = Number(
+        data.count != null ? data.count : (data.total_invited || 0)) || 0;
+    const earnedStars = Number(
+        data.total_earned_stars != null ? data.total_earned_stars
+                                        : (data.total_earned || 0)) || 0;
+    if (friendsEl) friendsEl.textContent = String(friendsCount);
+    if (earnedEl) earnedEl.textContent = Math.round(earnedStars);
 
     // --- Milestone
     const milestoneTitle = document.getElementById('ref-milestone-title');
@@ -2553,7 +2559,7 @@ function copyReferralLink() {
             }
         } catch (e) { /* haptic unavailable */ }
         if (typeof showStreakToast === 'function') {
-            showStreakToast('Ссылка скопирована! ✨');
+            showStreakToast('Ссылка скопирована!');
         } else if (typeof openModalWindow === 'function') {
             openModalWindow('ГОТОВО', 'Реферальная ссылка скопирована.', 'ОТЛИЧНО', 'close');
         } else {
@@ -2601,38 +2607,56 @@ function fallbackCopyText(text, onDone) {
 }
 
 /**
- * «Поделиться с друзьями»: Telegram.WebApp.openTelegramLink открывает чат
- * с ботом; текст + ссылка также копируются в буфер как fallback.
+ * «Поделиться с друзьями»: формирует нативную Telegram share-ссылку
+ *   https://t.me/share/url?url=<referral_url>&text=<share_text>
+ * и передаёт её в Telegram.WebApp.openTelegramLink — клиент открывает
+ * РОДНОЙ выборник контактов/чатов для отправки приглашения.
+ *
+ * url внутри share-ссылки кодируется encodeURIComponent: без этого
+ * вложенный «?start=ref_...» будет вырезан парсером t.me и приглашение
+ * потеряет реферальный код.
+ *
+ * Фоллбэки: вне Telegram SDK — window.open(t.me share page); при любой
+ * ошибке — копирование ссылки в буфер + тост.
  */
 async function shareReferralLink() {
-    const link = generateReferralLink();
-    const text =
-        'Привет! Приглашаю тебя в Onyx — играй, крутей рулетку и ' +
-        'получай Stars. Забирай бонус по моей реферальной ссылке 👇\n\n' + link;
+    const userId = (typeof getUserId === 'function') ? getUserId() : null;
+    if (!userId) {
+        if (typeof showStreakToast === 'function') {
+            showStreakToast('Откройте приложение через Telegram');
+        }
+        return;
+    }
+
+    const bot = REF_BOT_USERNAME || 'GameOnyx_bot';
+    const referralUrl = 'https://t.me/' + bot + '?start=ref_' + userId;
+    const shareText = '🎁 Заходи в Onyx, получай +50 Stars при старте и крути рулетку!';
+    const shareUrl = 'https://t.me/share/url?url=' +
+        encodeURIComponent(referralUrl) +
+        '&text=' + encodeURIComponent(shareText);
 
     try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openTelegramLink) {
-            window.Telegram.WebApp.openTelegramLink(
-                'https://t.me/' + REF_BOT_USERNAME + '?start=share'
-            );
-        }
-        // fallback: копируем готовый текст.
-        if (navigator.clipboard && window.isSecureContext) {
-            try { await navigator.clipboard.writeText(text); } catch (e) { /* ignore */ }
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && typeof tg.openTelegramLink === 'function') {
+            // Нативный шаринг Telegram: шторм выбора контактов/чатов.
+            tg.openTelegramLink(shareUrl);
+        } else if (typeof window.open === 'function') {
+            // Обычный браузер (вне Mini App) — share-страница t.me.
+            window.open(shareUrl, '_blank');
         } else {
-            fallbackCopyText(text, function () {});
+            throw new Error('openTelegramLink недоступен');
         }
     } catch (e) {
         console.error('[REFERRAL] share error:', e);
-        fallbackCopyText(link, function () {
-            if (typeof showStreakToast === 'function') showStreakToast('Ссылка скопирована! ✨');
+        fallbackCopyText(referralUrl, function () {
+            if (typeof showStreakToast === 'function') showStreakToast('Ссылка скопирована!');
         });
     }
     try {
         if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
             window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
         }
-    } catch (e) { /* */ }
+    } catch (e) { /* haptic unavailable */ }
 }
 
 /** POST /api/referrals/claim-milestone — забрать free spin за порог друзей. */

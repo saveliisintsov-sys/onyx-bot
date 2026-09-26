@@ -1318,6 +1318,10 @@ def get_referral_stats(user_id: int) -> dict:
             'user_id': int(user_id),
             'total_invited': total_invited,
             'total_earned': round(total_earned, 2),
+            # Алиасы по контракту фронтенда: count — количество приглашённых
+            # друзей, total_earned_stars — суммарно заработано Stars.
+            'count': total_invited,
+            'total_earned_stars': round(total_earned, 2),
             'friends': friends,
             'milestones_claimed': milestones_claimed,
             'next_milestone_at': next_milestone_at,

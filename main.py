@@ -292,6 +292,10 @@ class ReferralStatsResponse(BaseModel):
     user_id: int
     total_invited: int
     total_earned: float
+    # Алиасы по контракту фронтенда: count (кол-во друзей) и
+    # total_earned_stars (суммарный заработок в Stars).
+    count: int = 0
+    total_earned_stars: float = 0.0
     friends: list[ReferralFriendOut] = []
     milestones_claimed: int = 0
     next_milestone_at: int = 0
