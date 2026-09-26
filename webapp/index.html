@@ -475,6 +475,7 @@
             <div class="admin-tabs">
                 <button class="admin-tab active" id="admin-tab-btn-stats" onclick="switchAdminTab('stats')">📊 Статистика</button>
                 <button class="admin-tab" id="admin-tab-btn-chances" onclick="switchAdminTab('chances')">🎰 Шансы</button>
+                <button class="admin-tab" id="admin-tab-btn-users" onclick="switchAdminTab('users')">👥 Игроки</button>
                 <button class="admin-tab" id="admin-tab-btn-grant" onclick="switchAdminTab('grant')">👤 Выдать</button>
             </div>
 
@@ -516,6 +517,35 @@
                 <input id="admin-grant-reason" class="admin-input" type="text" maxlength="200" placeholder="ивент / компенсация бага">
                 <button class="admin-btn admin-btn-primary" id="admin-grant-btn" onclick="adminGrantStars()">💎 Выдать Stars</button>
                 <div class="admin-hint" id="admin-grant-result"></div>
+            </div>
+
+            <!-- Вкладка 4: игроки (поиск + быстрая выдача Stars одним кликом) -->
+            <div class="admin-tab-panel" id="admin-tab-users">
+                <input id="user-search-input" class="admin-input" type="search"
+                       placeholder="Поиск: username или Telegram ID" autocomplete="off"
+                       oninput="onAdminUserSearchInput()">
+                <div class="admin-users-head">
+                    <span class="admin-hint" id="admin-users-hint">Загрузка…</span>
+                    <button class="admin-btn admin-users-refresh" onclick="loadAdminUsers()">🔄</button>
+                </div>
+                <table class="admin-users-table">
+                    <thead>
+                        <tr>
+                            <th>Telegram ID</th>
+                            <th>Username</th>
+                            <th>Баланс (Stars + Bonus)</th>
+                            <th>Действие</th>
+                        </tr>
+                    </thead>
+                    <tbody id="admin-users-body">
+                        <tr><td class="admin-users-empty" colspan="4">Загрузка…</td></tr>
+                    </tbody>
+                </table>
+                <div class="admin-users-pager">
+                    <button class="admin-btn" id="admin-users-prev" onclick="adminUsersPrev()">◀ Назад</button>
+                    <span class="admin-hint" id="admin-users-page">1 / 1</span>
+                    <button class="admin-btn" id="admin-users-next" onclick="adminUsersNext()">Вперёд ▶</button>
+                </div>
             </div>
         </div>
     </div>

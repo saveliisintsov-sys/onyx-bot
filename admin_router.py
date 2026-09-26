@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """ADMIN ROUTER (admin_router.py)
 
-Админ-панель Onyx: статистика, шансы рулетки, выдача Stars.
+Админ-панель Onyx: статистика, шансы рулетки, выдача Stars, список игроков.
 
 Подключается в main.py:
     app.include_router(admin_router)                    # -> /admin/*
@@ -47,6 +47,9 @@ ACTIVE_WINDOW = timedelta(hours=24)
 MAX_GRANT_STARS = 1_000_000
 MAX_DROP_WEIGHT = 1_000_000.0
 MAX_REASON_LEN = 200
+# Границы страницы для GET /admin/users (защита от выкачивания всей базы).
+DEFAULT_USERS_LIMIT = 30
+MAX_USERS_PAGE = 100
 
 admin_router = APIRouter(prefix='/admin', tags=['admin'])
 
@@ -256,6 +259,85 @@ def _grant_stars(target_user_id: int, amount: int, reason: str, admin_id: int):
     finally:
         db.close()
 
+
+def _display_first_name(user: User) -> str:
+    """Имя игрока для админки (fallback-цепочка, всегда непустая строка).
+
+    В схеме users нет отдельной колонки first_name: Telegram-имя нигде не
+    сохраняется (в БД пишутся только username/photo_url из подписанного
+    initData). Поэтому отдаём максимально полезное значение:
+        1) first_name из БД — если колонку когда-нибудь добавят (getattr не
+           требует миграции и не падает на старой схеме);
+        2) @username;
+        3) «Игрок <telegram_id>».
+    Контракт API (str) соблюдается всегда: клиент не увидит None.
+    """
+    stored = getattr(user, 'first_name', None)
+    if isinstance(stored, str) and stored.strip():
+        return stored.strip()
+    return str(user.username or f'Игрок {int(user.id)}')
+
+
+def _serialize_user(user: User) -> dict:
+    """Строка списка игроков для админки.
+
+    Все звёзды — ЦЕЛЫЕ (как в UI и в /api/user/me): balance — «купленные»
+    Stars, bonus_stars — бонусные. Единый доступный баланс игрока =
+    balance + bonus_stars (game_logic.get_total_stars), поэтому в таблице
+    админки показываем сумму этих двух полей.
+    """
+    created_at = getattr(user, 'created_at', None)
+    return {
+        'telegram_id': int(user.id),
+        'username': str(user.username or ''),
+        'first_name': _display_first_name(user),
+        'balance': int(float(user.balance or 0.0)),
+        'bonus_stars': int(float(getattr(user, 'bonus_stars', 0.0) or 0.0)),
+        'created_at': created_at.isoformat() if created_at else '',
+    }
+
+
+def _list_users(page: int, limit: int, search: str | None = None) -> dict:
+    """Пагинированный список игроков + поиск по username / Telegram ID.
+
+    Поиск применяется ДО подсчёта total, поэтому пагинация считается по
+    отфильтрованному результату. Сортировка стабильная: новые игроки сверху
+    (created_at DESC, id DESC) — id добивает NULL/одинаковые даты.
+    """
+    db = SessionLocal()
+    try:
+        query = db.query(User)
+        term = (search or '').strip()
+        if term:
+            # Экранируем wildcard-и, иначе поиск «%» вернул бы всю базу.
+            escaped = (
+                term.replace('\\', '\\\\')
+                .replace('%', '\\%')
+                .replace('_', '\\_')
+            )
+            conditions = [User.username.ilike(f'%{escaped}%', escape='\\')]
+            # Telegram ID ищем только когда запрос — целое число: сравнивать
+            # BigInteger со строкой нельзя (Postgres даст ошибку типа).
+            if term.lstrip('-').isdigit():
+                conditions.append(User.id == int(term))
+            query = query.filter(or_(*conditions))
+
+        total = int(query.count() or 0)
+        rows = (
+            query.order_by(User.created_at.desc(), User.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+            .all()
+        )
+        return {
+            'total': total,
+            'page': page,
+            'limit': limit,
+            'users': [_serialize_user(u) for u in rows],
+        }
+    finally:
+        db.close()
+
 # ---------------------------------------------------------------------------
 # ЭНДПОИНТЫ (каждый защищён require_admin: нет/чужой ID -> 403)
 # ---------------------------------------------------------------------------
@@ -272,6 +354,42 @@ async def admin_stats(admin_id: int = Depends(require_admin)) -> dict:
 async def admin_chances(admin_id: int = Depends(require_admin)) -> dict:
     """Все предметы рулетки: веса, активность и вычисленный % шанса."""
     data = await asyncio.to_thread(_list_items)
+    return {'status': 'success', **data}
+
+
+@admin_router.get('/users')
+async def admin_users(
+        admin_id: int = Depends(require_admin),
+        page: int = 1,
+        limit: int = DEFAULT_USERS_LIMIT,
+        search: str | None = None,
+) -> dict:
+    """Список игроков для админки: пагинация + поиск (username / Telegram ID).
+
+    Защита: Depends(require_admin) — без заголовка X-Telegram-Id (или с чужим
+    ID) -> HTTP 403, плюс сверка ID с ПОДПИСАННЫМ initData (anti-spoofing).
+
+    Параметры (query string):
+        page   — страница, 1-based (значения < 1 приводятся к 1);
+        limit  — размер страницы, 1..MAX_USERS_PAGE (по умолчанию 30);
+        search — подстрока username (ilike, регистронезависимо) ИЛИ точный
+                 Telegram ID игрока.
+
+    Ответ: {status, total, page, limit, users: [{telegram_id, username,
+    first_name, balance, bonus_stars, created_at}]}. Балансы — ЦЕЛЫЕ
+    (balance — «купленные» Stars, bonus_stars — бонусные; вместе дают
+    единый доступный баланс, который показывает Mini App).
+    """
+    # Приводим параметры к безопасным границам (никаких отрицательных offset).
+    safe_page = int(page) if int(page) > 0 else 1
+    safe_limit = min(max(int(limit), 1), MAX_USERS_PAGE)
+
+    data = await asyncio.to_thread(_list_users, safe_page, safe_limit, search)
+    logger.info(
+        '[ADMIN][AUDIT] admin=%s запросил игроков '
+        '(page=%s, limit=%s, search=%r) -> найдено %s',
+        admin_id, safe_page, safe_limit, (search or '').strip(), data['total'],
+    )
     return {'status': 'success', **data}
 
 

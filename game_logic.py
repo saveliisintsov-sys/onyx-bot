@@ -436,8 +436,11 @@ def get_roulette_config(db) -> tuple[dict, set]:
     """Читает настройки рулетки из админ-таблицы roulette_items.
 
     Возвращает (weights, disabled):
-        weights  — {item_key: drop_weight} для АКТИВНЫХ предметов с весом > 0;
-        disabled — set(item_key) выключенных предметов (is_active=False).
+        weights  — {item_key: drop_weight} только для АКТИВНЫХ предметов
+                   с весом > 0 (именно они участвуют во взвешенном выборе);
+        disabled — set(item_key) предметов, которые НЕ МОГУТ выпасть НИКОГДА:
+                   выключенные админом (is_active=False) ИЛИ с нулевым/
+                   отрицательным drop_weight (вес 0 = явный запрет на выпад).
 
     Пустой weights означает «веса не настроены» -> вызывающий код использует
     прежний равномерный выбор (random.choice). Сбой чтения конфига НЕ должен
@@ -458,14 +461,19 @@ def get_roulette_config(db) -> tuple[dict, set]:
         if not key:
             continue
         if not bool(getattr(row, 'is_active', True)):
-            disabled.add(key)
+            disabled.add(key)  # выключен админом -> не выпадает никогда
             continue
         try:
             weight = float(getattr(row, 'drop_weight', 0.0) or 0.0)
         except (TypeError, ValueError):
-            weight = 0.0
+            weight = 0.0  # битое значение -> считаем запретом
         if weight > 0:
             weights[key] = weight
+        else:
+            # is_active=True, но вес 0/отрицательный: предмет запрещён.
+            # Раньше такой ключ просто отсутствовал в weights, из-за чего в
+            # ветке равномерного fallback он всё равно мог выпасть.
+            disabled.add(key)
     return weights, disabled
 
 
@@ -477,8 +485,11 @@ def _pick_grand_prize(bank_balance: float, db=None) -> dict:
 
     ВЕСА (админка, применяются «на лету»):
       - предметы с is_active=False не выпадают НИКОГДА;
+      - предметы с drop_weight <= 0 не выпадают НИКОГДА (вес 0 = явный запрет),
+        в том числе когда нулевой вес выставлен у ВСЕХ предметов: кандидатов
+        тогда не остаётся и функция возвращает None (выдача звёзд);
       - среди оставшихся выбор взвешенный: шанс = drop_weight / сумма весов;
-      - если веса не настроены (таблица пуста/все нули) — прежний равномерный
+      - если веса не настроены вовсе (таблица пуста) — прежний равномерный
         random.choice, т.е. поведение без админки не меняется.
 
     Если кандидатов нет — возвращает None (срабатывает fallback на звёзды).
@@ -491,17 +502,28 @@ def _pick_grand_prize(bank_balance: float, db=None) -> dict:
         return None
 
     weights, disabled = get_roulette_config(db)
-    if disabled:
-        eligible = [g for g in eligible if g['item_id'] not in disabled]
-        if not eligible:
-            return None
+
+    # СТРОГИЙ ФИЛЬТР: выключенные админом (is_active=False) и обнулённые
+    # (drop_weight <= 0) предметы в список кандидатов не попадают НИКОГДА —
+    # ни в платной, ни в бесплатной ветке рулетки.
+    candidates = [g for g in eligible if g['item_id'] not in disabled]
+    if not candidates:
+        _log('[ROULETTE][WARN] доступных предметов нет '
+             '(все выключены или вес 0) -> выдача звёзд')
+        return None
 
     if weights:
-        picked_weights = [weights.get(g['item_id'], 0.0) for g in eligible]
+        picked_weights = [weights.get(g['item_id'], 0.0) for g in candidates]
         if sum(picked_weights) > 0:
-            return random.choices(eligible, weights=picked_weights, k=1)[0]
+            try:
+                return random.choices(candidates, weights=picked_weights, k=1)[0]
+            except Exception as exc:
+                # Конфиг битый (например, NaN в весах) — рулетка НЕ падает.
+                _log(f'[ROULETTE][ERROR] взвешенный выбор не удался: {exc}')
+                return None
 
-    return random.choice(eligible)
+    # Веса не настроены вовсе (таблица пуста) -> прежний равномерный выбор.
+    return random.choice(candidates)
 
 
 def _add_nft_to_inventory(db, user_id: int, nft: dict):

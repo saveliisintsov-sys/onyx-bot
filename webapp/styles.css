@@ -2627,6 +2627,7 @@ body {
 
 .admin-tabs {
     display: flex;
+    flex-wrap: wrap;  /* 4 вкладки: на узких экранах переносим на новую строку */
     gap: 6px;
     margin-bottom: 14px;
 }
@@ -2814,4 +2815,118 @@ body {
 
 @media (max-width: 380px) {
     .admin-stats-grid { grid-template-columns: 1fr; }
+}
+
+
+/* --- Вкладка «👥 Игроки»: поиск, таблица, пагинация --- */
+
+.admin-users-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.admin-users-head .admin-hint {
+    flex: 1;
+    margin: 0;
+}
+
+.admin-users-refresh {
+    width: auto;
+    margin: 0;
+    padding: 8px 12px;
+}
+
+.admin-users-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+
+.admin-users-table th {
+    padding: 6px 4px;
+    text-align: left;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.55));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Фиксированные доли колонок: ID / Username / Баланс / Действие */
+.admin-users-table th:nth-child(1) { width: 31%; }
+.admin-users-table th:nth-child(2) { width: 25%; }
+.admin-users-table th:nth-child(3) { width: 23%; }
+.admin-users-table th:nth-child(4) { width: 21%; }
+
+.admin-users-table td {
+    padding: 8px 4px;
+    color: var(--tg-theme-text-color, #ffffff);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.admin-user-row:hover { background: rgba(255, 255, 255, 0.04); }
+
+.admin-user-id {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-user-name { color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.65)); }
+
+.admin-user-balance {
+    color: #00ffa6;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+
+.admin-users-empty {
+    padding: 14px 6px;
+    text-align: center;
+    color: var(--tg-theme-hint-color, rgba(255, 255, 255, 0.55));
+}
+
+.admin-users-empty.is-error { color: #ff6b81; }
+
+.admin-grant-row-btn {
+    width: auto;
+    margin: 0;
+    padding: 6px 8px;
+    font-size: 10px;
+    border-radius: 10px;
+}
+
+.admin-users-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.admin-users-pager .admin-btn {
+    width: auto;
+    margin: 0;
+    padding: 8px 12px;
+}
+
+.admin-users-pager .admin-hint {
+    margin: 0;
+    font-weight: 700;
+}
+
+@media (max-width: 380px) {
+    .admin-users-table { font-size: 10px; }
+    .admin-grant-row-btn { padding: 5px 6px; }
+    .admin-user-name { max-width: 60px; }
 }

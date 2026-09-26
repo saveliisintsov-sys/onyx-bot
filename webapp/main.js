@@ -2794,7 +2794,7 @@ function closeAdminModal() {
 
 /** Переключение вкладок: 📊 статистика / 🎰 шансы / 👤 выдача Stars. */
 function switchAdminTab(tabName) {
-    const tabs = ['stats', 'chances', 'grant'];
+    const tabs = ['stats', 'chances', 'users', 'grant'];
     tabs.forEach(function (name) {
         const button = document.getElementById('admin-tab-btn-' + name);
         const panel = document.getElementById('admin-tab-' + name);
@@ -2804,6 +2804,7 @@ function switchAdminTab(tabName) {
     });
     if (tabName === 'chances') loadAdminChances();
     if (tabName === 'stats') loadAdminStats();
+    if (tabName === 'users') loadAdminUsers(adminUsersQuery(), 1);
 }
 
 /** Подпись под блоком: обычная / ошибка / успех. */
@@ -2899,6 +2900,120 @@ async function saveAdminChance(itemId) {
     }
 }
 
+// --- Вкладка «👥 Игроки»: поиск с debounce + пагинация + быстрая выдача ---
+
+const ADMIN_USERS_LIMIT = 30;         // размер страницы (как DEFAULT_USERS_LIMIT)
+const ADMIN_USERS_DEBOUNCE_MS = 350;  // задержка поиска при вводе (300-400 мс)
+
+let adminUsersPage = 1;               // текущая страница (1-based)
+let adminUsersTotal = 0;              // всего найдено по текущему фильтру
+let adminUsersTimer = null;           // таймер debounce ввода
+
+/** Значение поискового поля (устойчиво к отсутствию элемента). */
+function adminUsersQuery() {
+    const el = document.getElementById('user-search-input');
+    return el ? String(el.value || '').trim() : '';
+}
+
+/** Отрисовка строк таблицы игроков + кнопка «🎁 Выдать». */
+function renderAdminUsers(users) {
+    const body = document.getElementById('admin-users-body');
+    if (!body) return;
+    if (!users.length) {
+        body.innerHTML = '<tr><td class="admin-users-empty" colspan="4">Ничего не найдено</td></tr>';
+        return;
+    }
+    body.innerHTML = users.map(function (user) {
+        const uid = Number(user.telegram_id) || 0;
+        const username = user.username ? '@' + escapeHtml(user.username) : '—';
+        // Баланс (Stars + Bonus) — ровно то, что игрок может потратить.
+        const total = (Number(user.balance) || 0) + (Number(user.bonus_stars) || 0);
+        return '<tr class="admin-user-row">' +
+            '<td class="admin-user-id">' + uid + '</td>' +
+            '<td class="admin-user-name">' + username + '</td>' +
+            '<td class="admin-user-balance">' + formatStars(total) + '</td>' +
+            '<td><button class="admin-btn admin-grant-row-btn" onclick="adminGrantToUser(' + uid + ')">🎁 Выдать</button></td>' +
+            '</tr>';
+    }).join('');
+}
+
+/** Счётчик страниц + блокировка кнопок на границах диапазона. */
+function renderAdminUsersPager() {
+    const pages = Math.max(1, Math.ceil(adminUsersTotal / ADMIN_USERS_LIMIT));
+    const pageEl = document.getElementById('admin-users-page');
+    const prev = document.getElementById('admin-users-prev');
+    const next = document.getElementById('admin-users-next');
+    if (pageEl) pageEl.innerText = adminUsersPage + ' / ' + pages;
+    if (prev) prev.disabled = adminUsersPage <= 1;
+    if (next) next.disabled = adminUsersPage >= pages;
+    adminSetHint(
+        'admin-users-hint',
+        adminUsersTotal ? ('Найдено: ' + formatStars(adminUsersTotal)) : 'Ничего не найдено',
+        ''
+    );
+}
+
+/**
+ * GET /api/admin/users?page&limit&search -> таблица игроков.
+ * searchQuery не передан -> берётся текущее значение поля поиска.
+ * page не передан -> первая страница.
+ */
+async function loadAdminUsers(searchQuery, page) {
+    const search = (typeof searchQuery === 'string') ? searchQuery.trim() : adminUsersQuery();
+    const requested = Number(page);
+    const targetPage = (Number.isFinite(requested) && requested >= 1) ? Math.floor(requested) : 1;
+
+    const body = document.getElementById('admin-users-body');
+    if (body) body.innerHTML = '<tr><td class="admin-users-empty" colspan="4">Загрузка…</td></tr>';
+    adminSetHint('admin-users-hint', 'Загрузка…', '');
+
+    try {
+        const path = '/users?page=' + targetPage + '&limit=' + ADMIN_USERS_LIMIT +
+            (search ? '&search=' + encodeURIComponent(search) : '');
+        const data = await adminFetch(path);
+        // Страницу берём из ответа сервера (он же ограничивает limit).
+        adminUsersPage = Number(data.page) || targetPage;
+        adminUsersTotal = Number(data.total) || 0;
+        renderAdminUsers(Array.isArray(data.users) ? data.users : []);
+        renderAdminUsersPager();
+    } catch (e) {
+        if (body) {
+            body.innerHTML = '<tr><td class="admin-users-empty is-error" colspan="4">' +
+                escapeHtml(e.message) + '</td></tr>';
+        }
+        adminSetHint('admin-users-hint', 'Ошибка: ' + e.message, 'error');
+    }
+}
+
+/** Debounce ввода: пока админ печатает, запросы не уходят (350 мс). */
+function onAdminUserSearchInput() {
+    if (adminUsersTimer) clearTimeout(adminUsersTimer);
+    adminUsersTimer = setTimeout(function () {
+        adminUsersTimer = null;
+        loadAdminUsers(adminUsersQuery(), 1);  // новый поиск -> всегда 1-я страница
+    }, ADMIN_USERS_DEBOUNCE_MS);
+}
+
+/** Пагинация «◀ Назад» / «Вперёд ▶». */
+function adminUsersPrev() { loadAdminUsers(adminUsersQuery(), adminUsersPage - 1); }
+function adminUsersNext() { loadAdminUsers(adminUsersQuery(), adminUsersPage + 1); }
+
+/** «🎁 Выдать»: подставляет Telegram ID в форму выдачи и открывает её вкладку. */
+function adminGrantToUser(telegramId) {
+    const uid = Number(telegramId);
+    if (!Number.isFinite(uid) || uid <= 0) {
+        adminNotify('Некорректный Telegram ID игрока');
+        return;
+    }
+    const input = document.getElementById('admin-grant-user');
+    if (input) input.value = String(uid);
+    switchAdminTab('grant');
+    adminSetHint('admin-grant-result', 'Игрок ' + uid + ' выбран — укажите сумму ⭐', '');
+    const amountEl = document.getElementById('admin-grant-amount');
+    if (amountEl && typeof amountEl.focus === 'function') amountEl.focus();
+    adminHaptic('light');
+}
+
 /** POST /api/admin/grant-stars — атомарная выдача Stars игроку. */
 async function adminGrantStars() {
     const userEl = document.getElementById('admin-grant-user');
@@ -2953,6 +3068,11 @@ window.loadAdminStats = loadAdminStats;
 window.loadAdminChances = loadAdminChances;
 window.saveAdminChance = saveAdminChance;
 window.adminGrantStars = adminGrantStars;
+window.loadAdminUsers = loadAdminUsers;
+window.onAdminUserSearchInput = onAdminUserSearchInput;
+window.adminUsersPrev = adminUsersPrev;
+window.adminUsersNext = adminUsersNext;
+window.adminGrantToUser = adminGrantToUser;
 
 // Показываем кнопку «👑 Admin Panel» сразу при старте (если это админ).
 if (document.readyState === 'loading') {
