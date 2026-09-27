@@ -45,6 +45,27 @@
         </div>
     </div>
 
+    <!-- ПОДАРОК: передача предмета другому игроку (Telegram ID / выбор из рефералов) -->
+    <div id="gift-modal" class="streak-modal" onclick="closeGiftModal()">
+        <div class="streak-modal-content" onclick="event.stopPropagation()">
+            <div class="streak-modal-glow"></div>
+            <button class="btn-close-modal streak-close" onclick="closeGiftModal()" aria-label="Закрыть">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+            <div class="streak-header">
+                <div class="streak-fire-big">🎁</div>
+                <h3 class="streak-modal-title" id="gift-modal-title">Подарить предмет</h3>
+                <p class="streak-modal-sub">Получатель увидит предмет в своём инвентаре и получит уведомление от бота.</p>
+            </div>
+            <select id="gift-friend-select" class="gift-field">
+                <option value="">— выберите друга-реферала —</option>
+            </select>
+            <input id="gift-target-id" class="gift-field" type="number" inputmode="numeric" placeholder="…или введите Telegram ID получателя" autocomplete="off">
+            <div id="gift-result" class="gift-result"></div>
+            <button class="btn-modal-action" id="gift-submit-btn" onclick="submitGiftItem()">🎁 ПОДАРИТЬ</button>
+        </div>
+    </div>
+
     <div id="modal-window" onclick="closeModalWindow()">
         <div class="modal-window-content" onclick="event.stopPropagation()">
             <img id="modal-image" class="onyx-win-image" src="" alt="Reward Image"><h3 class="modal-title" id="modal-title">ВНИМАНИЕ</h3>

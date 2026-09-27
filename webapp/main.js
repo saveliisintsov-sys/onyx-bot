@@ -615,7 +615,13 @@ function closeModalWindow() {
 }
 
 function handleModalAction() {
-    if (modalActionType === "claim_daily_reward") {
+    if (modalActionType === "sell_item_confirm") {
+        // Подтверждение продажи предмета из Инвентаря: закрываем окно
+        // подтверждения и отправляем POST /api/inventory/sell (сервер
+        // атомарно помечает предмет 'sold' и начисляет sell_price).
+        closeModalWindow();
+        executeSellItem();
+    } else if (modalActionType === "claim_daily_reward") {
         // +50 ⭐ начисляет СЕРВЕР в bonus_stars (разово) — клиент больше
         // не рисует звёзды, которых нет в БД.
         claimBonusGrant('daily');
@@ -1245,13 +1251,28 @@ function renderInventory() {
                 assetHtml = `<img src="${imageSrc}" class="inventory-item-asset" alt="${item.label}" style="width: 100%; height: 100%; object-fit: contain;" onerror="console.error('Failed to load image asset: ' + this.src)">`;
             }
             
-            return `
-                <div class="inventory-item-card" style="justify-content: space-between;">
-                    ${assetHtml}
-                    <div class="inventory-actions">
+            // Кнопки продажи/подарка работают только по СЕРВЕРНОМУ id предмета
+            // (serverId из GET /api/inventory) — по нему эндпоинты sell/transfer
+            // идентифицируют владельца и статус. Локальные demo-предметы без
+            // serverId остаются с legacy-кнопками (Обменять/Вывести).
+            let actionsHtml = '';
+            if (item.serverId) {
+                const sellPrice = normalizeStars(item.sellPrice);
+                actionsHtml = `
+                        <button class="btn-shop-buy" onclick="confirmSellItem(${item.serverId})" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 160px; white-space: nowrap; height: auto; background: #a855f7; border: none; font-weight: 700;">💰 Продать за ${sellPrice} ⭐</button>
+                        <button class="btn-shop-buy" onclick="openGiftModal(${item.serverId})" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 160px; white-space: nowrap; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); height: auto; color: rgba(255,255,255,0.85);">🎁 Подарить другу</button>
+                `;
+            } else {
+                actionsHtml = `
                         <button class="btn-shop-buy" onclick="exchangeItem('${item.id}')" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 120px; white-space: nowrap; height: auto; background: #a855f7; border: none; font-weight: 700;">Обменять</button>
                         <button class="btn-shop-buy" onclick="withdrawItem('${item.id}')" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 120px; white-space: nowrap; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); height: auto; color: rgba(255,255,255,0.6);">Вывести</button>
-                    </div>
+                `;
+            }
+
+            return `
+                <div class="inventory-item-card" data-server-id="${item.serverId || ''}" style="justify-content: space-between;">
+                    ${assetHtml}
+                    <div class="inventory-actions">${actionsHtml}</div>
                 </div>
             `;
         }).join('');
@@ -1278,28 +1299,50 @@ async function loadInventoryFromServer() {
 
         const seen = new Set(inventory.map(it => (it.item_id || it.label) + '|' + it.label));
 
+        // Ключ предмета для сверки локальной записи с серверной.
+        const itemKey = (itemId, label) => (itemId || label) + '|' + label;
+
         data.inventory.forEach(serverItem => {
             const isNft = serverItem.icon_path && String(serverItem.icon_path).indexOf('_nft') !== -1;
-            const key = (serverItem.item_id || serverItem.label) + '|' + serverItem.label;
+            const key = itemKey(serverItem.item_id, serverItem.label);
             let exists = seen.has(key);
             // Старые локальные предметы без item_id — сверяем по label
+            let legacyMatch = null;
             if (!exists) {
-                exists = inventory.some(it => it.label === serverItem.label);
+                legacyMatch = inventory.find(it => it.label === serverItem.label) || null;
+                exists = !!legacyMatch;
             }
-            if (!exists) {
-                inventory.push({
-                    id: 'item_' + (serverItem.item_id || 'nft') + '_' +
-                        Date.now() + '_' + Math.floor(Math.random() * 1000),
-                    type: isNft ? 'nft' : (serverItem.type || 'nft'),
-                    label: serverItem.label,
-                    iconPath: serverItem.icon_path,
-                    emoji: serverItem.emoji || '🎁',
-                    value: (typeof serverItem.stars_value === 'number' && serverItem.stars_value > 0)
-                        ? serverItem.stars_value
-                        : 1
-                });
-                seen.add(key);
+            if (exists) {
+                // Допишем серверные поля (serverId/sellPrice) в УЖЕ сохранённую
+                // запись — без них карточка не получила бы кнопки Продажи/Подарка
+                // (например, если предмет был в localStorage до этого обновления).
+                const target = legacyMatch ||
+                    inventory.find(it => itemKey(it.item_id, it.label) === key);
+                if (target && typeof serverItem.id === 'number') {
+                    target.serverId = serverItem.id;
+                    target.item_id = serverItem.item_id;
+                    target.sellPrice = serverItem.sell_price;
+                }
+                return;
             }
+            inventory.push({
+                id: 'item_' + (serverItem.item_id || 'nft') + '_' +
+                    Date.now() + '_' + Math.floor(Math.random() * 1000),
+                // Серверный id (user_inventory.id) — по нему работают
+                // POST /api/inventory/sell и /api/inventory/transfer.
+                serverId: typeof serverItem.id === 'number' ? serverItem.id : null,
+                // Фиксированная цена продажи (Star) — показывает кнопку «Продать».
+                sellPrice: typeof serverItem.sell_price === 'number' ? serverItem.sell_price : 0,
+                type: isNft ? 'nft' : (serverItem.type || 'nft'),
+                label: serverItem.label,
+                item_id: serverItem.item_id,
+                iconPath: serverItem.icon_path,
+                emoji: serverItem.emoji || '🎁',
+                value: (typeof serverItem.stars_value === 'number' && serverItem.stars_value > 0)
+                    ? serverItem.stars_value
+                    : 1
+            });
+            seen.add(key);
         });
 
         localStorage.setItem('inventory', JSON.stringify(inventory));
@@ -1309,6 +1352,220 @@ async function loadInventoryFromServer() {
         console.warn('Не удалось загрузить инвентарь с сервера:', e);
     }
 }
+
+// ==========================================
+// ПРОДАЖА И ПЕРЕДАЧА (ПОДАРОК) ПРЕДМЕТОВ
+// ==========================================
+// Оба действия идут ТОЛЬКО через сервер (атомарность + анти-фрод):
+//   POST /api/inventory/sell      { inventory_item_id }
+//   POST /api/inventory/transfer  { inventory_item_id, target_user_id }
+// Скрытая механика откупа (donation_bank / buyback_cost) клиенту неизвестна.
+
+// Объект/индекс предмета в localStorage по СЕРВЕРНОМУ id.
+function _findInventoryByServerId(serverId) {
+    let inventory = [];
+    try {
+        const stored = localStorage.getItem('inventory');
+        if (stored) inventory = JSON.parse(stored);
+    } catch (e) {
+        inventory = [];
+    }
+    if (!Array.isArray(inventory)) inventory = [];
+    const index = inventory.findIndex(it => it.serverId === serverId);
+    return { inventory, index, item: index > -1 ? inventory[index] : null };
+}
+
+// После успешной продажи/подарка: удаляем карточку из сетки инвентаря
+// (localStorage + renderInventory) — серверный предмет уже не 'active'.
+function _removeInventoryCardByServerId(serverId) {
+    const found = _findInventoryByServerId(serverId);
+    if (found.index > -1) {
+        found.inventory.splice(found.index, 1);
+        localStorage.setItem('inventory', JSON.stringify(found.inventory));
+    }
+    if (typeof renderInventory === 'function') renderInventory();
+}
+
+// Обновление баланса в шапке: сервер всегда отдаёт новый суммарный
+// баланс (paid + bonus) в new_balance — доверяем ему, затем тихо
+// сверяемся с GET /api/user на случай параллельных событий.
+function _applyServerBalance(newBalance) {
+    if (typeof newBalance === 'number' && Number.isFinite(newBalance)) {
+        currentStars = normalizeStars(newBalance);
+        updateStarsDisplay();
+    }
+    if (typeof loadUserBalance === 'function') {
+        try { loadUserBalance(); } catch (e) { /* ignore */ }
+    }
+}
+
+// --- ПРОДАЖА: подтверждение в модалке -> POST /api/inventory/sell ---
+let pendingSellItem = null;  // { serverId, label, sellPrice }
+
+function confirmSellItem(serverId) {
+    const found = _findInventoryByServerId(serverId);
+    if (!found.item) {
+        if (typeof showStreakToast === 'function') showStreakToast('Предмет не найден в инвентаре');
+        return;
+    }
+    const sellPrice = normalizeStars(found.item.sellPrice);
+    pendingSellItem = {
+        serverId: serverId,
+        label: found.item.label || 'предмет',
+        sellPrice: sellPrice,
+    };
+    // Единое окно подтверждения приложения (модалка #modal-window).
+    openModalWindow(
+        'ПРОДАТЬ ПРЕДМЕТ?',
+        `Продать «${found.item.emoji || '🎁'} ${pendingSellItem.label}» проекту ` +
+        `за <b style="color:#a855f7">${formatStars(sellPrice)} ⭐</b>?<br><br>` +
+        `Предмет исчезнет из инвентаря, звёзды зачислятся сразу.`,
+        `💰 ПРОДАТЬ ЗА ${formatStars(sellPrice)} ⭐`,
+        'sell_item_confirm'
+    );
+}
+
+// Вызывается из handleModalAction() при подтверждении в модалке.
+async function executeSellItem() {
+    if (!pendingSellItem) return;
+    const { serverId, label, sellPrice } = pendingSellItem;
+    pendingSellItem = null;
+    try {
+        const data = await apiFetch('/api/inventory/sell', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inventory_item_id: serverId }),
+        });
+        if (!data || data.status !== 'success') {
+            if (typeof showStreakToast === 'function')
+                showStreakToast((data && data.message) || 'Не удалось продать предмет');
+            return;
+        }
+        _removeInventoryCardByServerId(serverId);
+        _applyServerBalance(data.new_balance);
+        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) { /* ignore */ }
+        if (typeof showStreakToast === 'function')
+            showStreakToast(`💰 «${label}» продан за ${formatStars(sellPrice)} ⭐!`);
+    } catch (e) {
+        if (typeof showStreakToast === 'function')
+            showStreakToast((e && e.message) ? e.message : 'Ошибка при продаже');
+    }
+}
+
+// Экспорт для inline-обработчиков index.html / renderInventory
+window.confirmSellItem = confirmSellItem;
+
+// --- ПОДАРОК: модалка с вводом Telegram ID / выбором из рефералов ---
+let pendingGiftItem = null;  // { serverId, label }
+let giftFriendsLoaded = false;
+
+function openGiftModal(serverId) {
+    const found = _findInventoryByServerId(serverId);
+    if (!found.item) {
+        if (typeof showStreakToast === 'function') showStreakToast('Предмет не найден в инвентаре');
+        return;
+    }
+    pendingGiftItem = { serverId: serverId, label: found.item.label || 'предмет' };
+
+    const titleEl = document.getElementById('gift-modal-title');
+    if (titleEl) titleEl.innerText =
+        '🎁 Подарить: ' + (found.item.emoji || '🎁') + ' ' + pendingGiftItem.label;
+    const inputEl = document.getElementById('gift-target-id');
+    if (inputEl) inputEl.value = '';
+    const selectEl = document.getElementById('gift-friend-select');
+    if (selectEl) selectEl.innerHTML = '<option value="">— выберите друга-реферала —</option>';
+    const resultEl = document.getElementById('gift-result');
+    if (resultEl) resultEl.innerText = '';
+
+    const modal = document.getElementById('gift-modal');
+    if (modal) modal.classList.add('open');
+
+    loadGiftFriendOptions();
+}
+
+function closeGiftModal() {
+    const modal = document.getElementById('gift-modal');
+    if (modal) modal.classList.remove('open');
+}
+
+// Друзья для выбора — список приглашённых из /api/referrals/stats.
+async function loadGiftFriendOptions() {
+    if (giftFriendsLoaded) return;
+    try {
+        const data = await apiFetch('/api/referrals/stats', { method: 'GET' });
+        const selectEl = document.getElementById('gift-friend-select');
+        if (!selectEl || !data || data.status !== 'success') return;
+        const friends = Array.isArray(data.friends) ? data.friends : [];
+        selectEl.innerHTML = '<option value="">— выберите друга-реферала —</option>' +
+            friends.map(function (f) {
+                return `<option value="${f.user_id}">${(f.display_name || ('user ' + f.user_id))} · ${f.user_id}</option>`;
+            }).join('');
+        giftFriendsLoaded = true;
+    } catch (e) {
+        console.warn('[GIFT] friends load failed:', e);
+    }
+}
+
+async function submitGiftItem() {
+    if (!pendingGiftItem) { closeGiftModal(); return; }
+
+    // Приоритет: ручной ввод Telegram ID; если пусто — выбор из рефералов.
+    const inputEl = document.getElementById('gift-target-id');
+    const selectEl = document.getElementById('gift-friend-select');
+    const raw = ((inputEl && inputEl.value) ? inputEl.value : '').trim() ||
+                ((selectEl && selectEl.value) ? selectEl.value : '');
+    const targetUserId = Number(raw);
+
+    const setHint = function (text, isError) {
+        const el = document.getElementById('gift-result');
+        if (!el) return;
+        el.innerText = text;
+        el.style.color = isError ? '#ff5c7a' : '#00ffa6';
+    };
+
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+        setHint('Укажите Telegram ID получателя (целое число) или выберите друга из списка.', true);
+        return;
+    }
+    if (targetUserId === getUserId()) {
+        setHint('Нельзя подарить предмет самому себе 😉', true);
+        return;
+    }
+
+    const serverId = pendingGiftItem.serverId;
+    const label = pendingGiftItem.label;
+    const btn = document.getElementById('gift-submit-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const data = await apiFetch('/api/inventory/transfer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                inventory_item_id: serverId,
+                target_user_id: targetUserId,
+            }),
+        });
+        if (!data || data.status !== 'success') {
+            setHint((data && data.message) || 'Не удалось отправить подарок', true);
+            return;
+        }
+        pendingGiftItem = null;
+        closeGiftModal();
+        _removeInventoryCardByServerId(serverId);
+        _applyServerBalance(data.new_balance);
+        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) { /* ignore */ }
+        if (typeof showStreakToast === 'function')
+            showStreakToast(`🎁 «${label}» подарен! Друг получит уведомление.`);
+    } catch (e) {
+        setHint((e && e.message) ? e.message : 'Ошибка при отправке подарка', true);
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+window.openGiftModal = openGiftModal;
+window.closeGiftModal = closeGiftModal;
+window.submitGiftItem = submitGiftItem;
 
 function exchangeItem(id) {
     let inventory = [];

@@ -67,6 +67,11 @@ FREE_SPIN_COOLDOWN = timedelta(hours=24)
 # Идентичны секторам колеса webapp/main.js (WHEEL_MODES.standard).
 # Цены берутся из фронтенд-функции getExchangeValue, где такая была
 # задана, для остальных заданы разумные значения.
+#
+# buyback_cost — СЕБЕСТОИМОСТЬ ОТКУПА предмета (сколько проект реально платит,
+#   чтобы «выкупить» подарок). Явно не задана -> равна витринной stars_value.
+# sell_price   — ФИКСИРОВАННАЯ цена продажи предмета игроком проекту
+#   (SELL_PRICE_RATIO от stars_value), начисляется в bonus_stars.
 # ============================================================
 NFT_GIFTS = [
     {
@@ -123,6 +128,57 @@ NFT_GIFTS = [
 # Минимальная стоимость NFT в каталоге (нужна для быстрой проверки банка)
 MIN_NFT_COST = min(g['stars_value'] for g in NFT_GIFTS)
 
+# Фиксированная доля витринной цены, которую проект платит игроку за продажу
+# предмета (70%). Цена фиксируется в момент выпадения (user_inventory.sell_price),
+# поэтому изменение этого коэффициента не переоценивает уже выпавшие предметы.
+SELL_PRICE_RATIO = 0.70
+
+
+def calc_sell_price(stars_value: float) -> int:
+    """Фиксированная цена продажи предмета проекту (целое число Stars)."""
+    try:
+        return max(0, int(round(float(stars_value or 0.0) * SELL_PRICE_RATIO)))
+    except (TypeError, ValueError):
+        return 0
+
+
+# Нормализация каталога: гарантируем наличие buyback_cost и sell_price
+# у КАЖДОГО предмета (single source of truth — этот каталог).
+for _gift in NFT_GIFTS:
+    _gift.setdefault('buyback_cost', float(_gift['stars_value']))
+    _gift.setdefault('sell_price', calc_sell_price(_gift['stars_value']))
+
+
+def get_buyback_cost(nft: dict) -> float:
+    """Себестоимость откупа предмета (Stars). None-safe."""
+    if not nft:
+        return 0.0
+    try:
+        return float(nft.get('buyback_cost', nft.get('stars_value', 0.0)) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def get_sell_price_stars(item_id: str = None, stars_value: float = 0.0,
+                         stored: float = None) -> int:
+    """ФИКСИРОВАННАЯ цена продажи предмета.
+
+    Приоритет: цена, зафиксированная в БД (stored) -> каталог по item_id ->
+    расчёт от stars_value. Так legacy-предметы без sell_price тоже продаются.
+    """
+    try:
+        stored_val = float(stored or 0.0)
+    except (TypeError, ValueError):
+        stored_val = 0.0
+    if stored_val > 0:
+        return int(round(stored_val))
+
+    if item_id:
+        for gift in NFT_GIFTS:
+            if gift['item_id'] == item_id:
+                return int(gift['sell_price'])
+    return calc_sell_price(stars_value)
+
 SPIN_COST = 150.0  # Фиксированная цена платной рулетки
 # Доля стоимости прокрута (20%), которая идёт в Невидимый банк (bank_balance).
 SPIN_FEE_TO_BANK = SPIN_COST * 0.20
@@ -178,6 +234,33 @@ def get_total_stars(user) -> int:
     return int(total) if total > 0 else 0
 
 
+def charge_stars_detailed(user, amount: float) -> dict:
+    """Списывает amount Stars и СООБЩАЕТ, какая часть была «реальными» деньгами.
+
+    Возвращает {'ok', 'charged', 'from_bonus', 'from_paid'}.
+
+    Зачем разбивка: скрытый пул донатов (donation_bank) обязан пополняться
+    ТОЛЬКО реальными деньгами (купленные Telegram Stars). Бонусные звёзды
+    (реферальные бонусы, промо-гранты, серия) — «бесплатные», и комиссия от
+    прокрута, оплаченного ими, в пул донатов НЕ попадает. Без этой разбивки
+    игрок мог бы «прокачивать» пул откупа бесплатными бонусами.
+    """
+    cost = int(round(float(amount)))
+    if cost <= 0:
+        return {'ok': True, 'charged': 0, 'from_bonus': 0, 'from_paid': 0}
+    if get_total_stars(user) < cost:
+        return {'ok': False, 'charged': 0, 'from_bonus': 0, 'from_paid': 0}
+
+    bonus = int(float(getattr(user, 'bonus_stars', 0.0) or 0.0))
+    paid = int(float(getattr(user, 'balance', 0.0) or 0.0))
+
+    from_bonus = min(bonus, cost)            # 1) сначала бонусные звёзды
+    user.bonus_stars = float(bonus - from_bonus)
+    from_paid = cost - from_bonus            # 2) остаток — с основного баланса
+    user.balance = float(max(0, paid - from_paid))
+    return {'ok': True, 'charged': cost, 'from_bonus': from_bonus, 'from_paid': from_paid}
+
+
 def charge_stars(user, amount: float) -> bool:
     """Списывает amount Stars по приоритету: bonus_stars -> balance.
 
@@ -186,20 +269,7 @@ def charge_stars(user, amount: float) -> bool:
     баланс оставался «чистым» числом. Оба поля обновляются В ОДНОЙ транзакции
     вызывающего кода — commit делает он же, поэтому списание атомарно.
     """
-    cost = int(round(float(amount)))
-    if cost <= 0:
-        return True
-    if get_total_stars(user) < cost:
-        return False
-
-    bonus = int(float(getattr(user, 'bonus_stars', 0.0) or 0.0))
-    paid = int(float(getattr(user, 'balance', 0.0) or 0.0))
-
-    from_bonus = min(bonus, cost)            # 1) сначала бонусные звёзды
-    user.bonus_stars = float(bonus - from_bonus)
-    # 2) остаток — с основного баланса (в минус не уходим)
-    user.balance = float(max(0, paid - (cost - from_bonus)))
-    return True
+    return charge_stars_detailed(user, amount)['ok']
 
 
 def credit_stars(user, amount: float) -> int:
@@ -298,6 +368,7 @@ def _get_pool(db, lock: bool = False):
             current_amount=0.0,
             target_amount=5000.0,
             bank_balance=0.0,
+            donation_bank=0.0,
         )
         db.add(pool)
         db.flush()
@@ -316,13 +387,78 @@ def _get_pool(db, lock: bool = False):
         # Первый заход после миграции: берём накопленный баланс банка
         # из legacy total_stars_bank / current_pool, чтобы ничего не потерять.
         pool.bank_balance = float(pool.total_stars_bank or pool.current_pool or 0.0)
+    if pool.donation_bank is None:
+        # Накопительный пул РЕАЛЬНЫХ донатов (не путать с bank_balance).
+        # Legacy-БД: колонки не было -> считаем пул пустым (0.0).
+        pool.donation_bank = 0.0
     return pool
 
 
+def credit_donation_pool(pool, amount: float) -> float:
+    """Пополняет СКРЫТЫЙ накопительный пул донатов (donation_bank).
+
+    Вызывается ТОЛЬКО из обработчиков РЕАЛЬНЫХ платежей:
+      - успешная оплата Telegram Stars (bot.py -> process_donation);
+      - успешная оплата Stars в Mini App (main.py -> pre_checkout/successful_payment).
+
+    Бесплатные начисления (реферальные бонусы, ежедневная серия, промо-гранты,
+    victories в бесплатной рулетке) в пул НЕ попадают — иначе механика откупа
+    перестала бы опираться на реальные деньги.
+
+    Возвращает новое значение пула. Ничего не коммитит: фиксирует вызывающий.
+    """
+    try:
+        delta = float(amount or 0.0)
+    except (TypeError, ValueError):
+        delta = 0.0
+    if delta <= 0 or pool is None:
+        return float(getattr(pool, 'donation_bank', 0.0) or 0.0)
+
+    pool.donation_bank = float(pool.donation_bank or 0.0) + delta
+    return pool.donation_bank
+
+
+def _donations_to_bank(pool) -> float:
+    """СУММА, которую пул реальных донатов отдаёт в игровой bank_balance.
+
+    Не весь донат становится призовым фондом: часть уходит на маржу проекта
+    (см. process_donation: 80% в банк / 20% в margin_reserve). Функция
+    возвращает ту же 80%-долю от НАКОПЛЕННОГО пула донатов, чтобы
+    bank_balance оставался ровно «80% от реальных денег» даже после того,
+    как часть была выплачена игрокам предметами. Никогда не уходим в минус.
+    """
+    donations = float(getattr(pool, 'donation_bank', 0.0) or 0.0)
+    if donations <= 0:
+        return 0.0
+    return max(0.0, donations * 0.80)
+
+
+def add_bank_liquidity(pool, amount: float) -> float:
+    """Доводит bank_balance до 80% от пула реальных донатов (не выше).
+
+    Вызывается после каждого успешного РЕАЛЬНОГО платежа. Это позволяет
+    накопительной механике работать для денег, пришедших в бот (вне Mini App):
+    пул донатов растёт, а призовой фонд «догоняет» его.
+
+    Возвращает новое значение bank_balance.
+    """
+    if pool is None:
+        return 0.0
+    current = float(pool.bank_balance or 0.0)
+    target = _donations_to_bank(pool)
+    if target > current:
+        pool.bank_balance = target
+        # Держим legacy-колонку синхронной.
+        pool.total_stars_bank = pool.bank_balance
+    return float(pool.bank_balance or 0.0)
+
+
 def process_donation(user_id: int, stars_amount: float):
-    """Обработка успешной оплаты Telegram Stars:
+    """Обработка успешной оплаты Telegram Stars (РЕАЛЬНЫЕ деньги):
     - Купленное количество Stars (stars_amount) зачисляется на user.balance строго 1:1
     - 80% суммы идёт в «Невидимый банк» (bank_balance), 20% — в маржу владельца
+    - Полная сумма попадает в СКРЫТЫЙ накопительный пул донатов (donation_bank),
+      от которого работает механика откупа дорогих предметов.
     - Возвращает новый актуальный баланс (или None при ошибке)
     """
     db = SessionLocal()
@@ -339,6 +475,10 @@ def process_donation(user_id: int, stars_amount: float):
         pool.bank_balance = float(pool.bank_balance or 0.0) + pool_addition
         # Держим legacy-колонку синхронной (для обратной совместимости).
         pool.total_stars_bank = pool.bank_balance
+
+        # СКРЫТЫЙ пул реальных донатов: копится от КАЖДОГО платного платежа и
+        # служит источником финансирования откупа дорогих предметов.
+        credit_donation_pool(pool, stars_amount)
 
         # Зачисляем игроку ровно то количество Stars, которое он купил (1 TG Star = 1 звезда баланса)
         # with_for_update() фиксирует строку на запись внутри транзакции, чтобы параллельные
@@ -477,11 +617,18 @@ def get_roulette_config(db) -> tuple[dict, set]:
     return weights, disabled
 
 
-def _pick_grand_prize(bank_balance: float, db=None) -> dict:
-    """Выбирает доступный к выдаче NFT на основе баланса «Невидимого банка».
+def _pick_grand_prize(bank_balance: float = 0.0, db=None, donation_bank=None) -> dict:
+    """Выбирает NFT-подарок для выдачи из СКРЫТОГО банка донатов.
 
-    Доступен только тот NFT, чья цена с маржой (+20%) не превышает bank_balance:
-        Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR
+    ГЛАВНОЕ ПРАВИЛО СКРЫТОГО ОТКУПА (финансируется ТОЛЬКО реальными донатами):
+
+        donation_bank >= buyback_cost * BANK_MARGIN_FACTOR   (1.20)
+
+    где buyback_cost — себестоимость откупа предмета, а множитель 1.20 — запас
+    проекта (+20% комиссии/маржи) сверху. Пока условие не выполнено, предмет
+    выпасть НЕ МОЖЕТ — игрок получает звёзды, а пул продолжает копиться.
+    При выпадении из пула списывается ровно buyback_cost * 1.20 (см.
+    handle_paid_spin), а подарок уходит в инвентарь игрока.
 
     ВЕСА (админка, применяются «на лету»):
       - предметы с is_active=False не выпадают НИКОГДА;
@@ -492,11 +639,25 @@ def _pick_grand_prize(bank_balance: float, db=None) -> dict:
       - если веса не настроены вовсе (таблица пуста) — прежний равномерный
         random.choice, т.е. поведение без админки не меняется.
 
+    Для пользователя это выглядит абсолютно случайным: ни API, ни UI не
+    отдают donation_bank, buyback_cost или сам факт «откупа».
+
     Если кандидатов нет — возвращает None (срабатывает fallback на звёзды).
     """
+    # СКРЫТЫЙ ПУЛ ДОНАТОВ: передаётся явно (основной путь). Если не передан —
+    # читаем из БД (None-safe: при db=None бюджет считается нулевым).
+    if donation_bank is None:
+        pool = _get_pool(db) if db is not None else None
+        donation_bank = float(getattr(pool, 'donation_bank', 0.0) or 0.0)
+    try:
+        budget = float(donation_bank or 0.0)
+    except (TypeError, ValueError):
+        budget = 0.0
+
+    # Откуп оплачивается ТОЛЬКО из пула реальных донатов.
     eligible = [
         g for g in NFT_GIFTS
-        if bank_balance >= float(g['stars_value']) * BANK_MARGIN_FACTOR
+        if budget >= get_buyback_cost(g) * BANK_MARGIN_FACTOR
     ]
     if not eligible:
         return None
@@ -527,7 +688,12 @@ def _pick_grand_prize(bank_balance: float, db=None) -> dict:
 
 
 def _add_nft_to_inventory(db, user_id: int, nft: dict):
-    """Записывает выпавший NFT в инвентарь игрока (серверная копия)."""
+    """Записывает выпавший NFT в инвентарь игрока (серверная копия).
+
+    Вместе с предметом ФИКСИРУЕТСЯ цена продажи (sell_price) и себестоимость
+    откупа (buyback_cost) на момент выпадения — так изменение коэффициентов
+    задним числом не переоценивает уже выпавшие предметы.
+    """
     item = UserInventoryItem(
         user_id=user_id,
         item_id=nft['item_id'],
@@ -535,25 +701,31 @@ def _add_nft_to_inventory(db, user_id: int, nft: dict):
         icon_path=nft['icon_path'],
         emoji=nft.get('emoji', '🎁'),
         stars_value=nft['stars_value'],
+        sell_price=float(get_sell_price_stars(
+            item_id=nft.get('item_id'), stars_value=nft.get('stars_value', 0.0)
+        )),
+        buyback_cost=float(get_buyback_cost(nft)),
     )
     db.add(item)
     return item
 
 
 def handle_paid_spin(user_id: int):
-    """Логика ПЛАТНОЙ рулетки (за 150 звезд) на основе «Невидимого банка».
+    """Логика ПЛАТНОЙ рулетки (за 150 звезд) на основе скрытого банка донатов.
 
-    Строгое правило выдачи NFT:
-        Bank_Balance >= NFT_Price * BANK_MARGIN_FACTOR  (маржа +20%)
+    СКРЫТОЕ правило выдачи NFT (для игрока выглядит как абсолютный рандом):
+        donation_bank >= buyback_cost * BANK_MARGIN_FACTOR  (маржа +20%)
 
     Алгоритм:
-    - Списываем 150 ⭐ у пользователя.
-    - 20% от стоимости прокрута (30 ⭐) зачисляем в bank_balance.
-    - Ищем NFT, доступные по бюджету: Bank_Balance >= NFT_Price * 1.20.
-    - Если такие есть — случайный из них выдаётся игроку, а его номинальная
-      стоимость (NFT_Price) списывается из bank_balance.
-    - Если банк мал (нет ни одного доступного NFT) — ВЫДАЁМ ТОЛЬКО звёзды,
-      банк продолжает копиться. Никогда НЕ уходим «в минус».
+    - Списываем 150 ⭐ у пользователя (сначала бонусные, затем купленные).
+    - 20% от стоимости прокрута (30 ⭐) зачисляем в bank_balance; в скрытый
+      пул донатов (donation_bank) уходит только доля комиссии, оплаченная
+      КУПЛЕННЫМИ звёздами — бонусные/реферальные деньги пул не финансируют.
+    - Ищем NFT, чей откуп оплачен: donation_bank >= buyback_cost * 1.20.
+    - Если такие есть — случайный из них выдаётся игроку, а из пула списывается
+      ровно buyback_cost * 1.20 (себестоимость + 20% маржи проекта).
+    - Если пул мал (нет ни одного доступного NFT) — ВЫДАЁМ ТОЛЬКО звёзды,
+      пул продолжает копиться. Никогда НЕ уходим «в минус».
     """
     db = SessionLocal()
     try:
@@ -578,8 +750,11 @@ def handle_paid_spin(user_id: int):
             }
 
         # Списываем 150 ⭐ за попытку: СНАЧАЛА бонусные, затем основной баланс.
+        # charge_stars_detailed сообщает, какая часть оплачена КУПЛЕННЫМИ
+        # («реальными») звёздами — только она имеет право пополнять пул донатов.
         # Оба поля меняются в одной транзакции — commit ниже атомарен.
-        if not charge_stars(user, SPIN_COST):
+        charge = charge_stars_detailed(user, SPIN_COST)
+        if not charge['ok']:
             return {
                 'status': 'error',
                 'message': 'Недостаточно звезд для прокрута',
@@ -590,15 +765,31 @@ def handle_paid_spin(user_id: int):
         pool.bank_balance = float(pool.bank_balance or 0.0) + SPIN_FEE_TO_BANK
         pool.total_stars_bank = pool.bank_balance  # синхронизируем legacy-колонку
 
+        # СКРЫТЫЙ ПУЛ ДОНАТОВ: пополняется ТОЛЬКО реальной частью комиссии —
+        # той долей прокрута, которая была оплачена КУПЛЕННЫМИ звёздами
+        # (balance), а не бонусными/реферальными (bonus_stars). Бесплатные
+        # звёзды не могут «прокачать» бюджет откупа дорогих предметов.
+        real_fee = SPIN_FEE_TO_BANK * (charge['from_paid'] / float(SPIN_COST))
+        if real_fee > 0:
+            credit_donation_pool(pool, real_fee)
+
         bank_balance = float(pool.bank_balance)
 
-        # Доступные к выдаче NFT (по бюджету банка с маржой 1.20) + веса из
-        # админ-конфигурации roulette_items (применяются «на лету»).
-        nft = _pick_grand_prize(bank_balance, db)
+        # СКРЫТЫЙ БЮДЖЕТ ОТКУПА: сколько реальных донатов накопилось в пуле.
+        # От него зависит, может ли предмет выпасть прямо сейчас.
+        donation_bank = float(pool.donation_bank or 0.0)
+
+        # Доступные к выдаче NFT (себестоимость откупа + 20% маржи <= пула
+        # донатов) + веса из админ-конфигурации roulette_items («на лету»).
+        nft = _pick_grand_prize(bank_balance, db, donation_bank=donation_bank)
 
         if nft is not None:
-            # Платим номинальную стоимость NFT из банка (не уходим в минус).
-            pool.bank_balance = max(0.0, bank_balance - float(nft['stars_value']))
+            # ОТКУП: из скрытого пула донатов списываем себестоимость + 20%
+            # маржи. Призовой фонд (80% от донатов) уменьшается на свою долю,
+            # 20% маржи остаётся у проекта — ничего не уходит «в минус».
+            payout = get_buyback_cost(nft) * BANK_MARGIN_FACTOR
+            pool.donation_bank = max(0.0, donation_bank - payout)
+            pool.bank_balance = max(0.0, bank_balance - payout * 0.80)
             pool.total_stars_bank = pool.bank_balance
 
             # Записываем подарок в инвентарь игрока.
@@ -669,19 +860,34 @@ def _fmt_dt(value):
 
 
 def get_user_inventory(user_id: int):
-    """Возвращает список NFT-подарков пользователя из базы данных."""
+    """Возвращает список NFT-подарков пользователя из базы данных.
+
+    Отдаются ТОЛЬКО активные предметы (status='active'), которые можно продать
+    или подарить. Каждая запись содержит серверный inventory_item_id — по нему
+    работают POST /api/inventory/sell и POST /api/inventory/transfer.
+
+    ВАЖНО (скрытая механика): buyback_cost (себестоимость откупа из пула
+    донатов) в API НЕ отдаётся. Клиент видит только цену продажи (sell_price),
+    поэтому выпадение подарка выглядит для игрока абсолютно случайным.
+    """
     db = SessionLocal()
     try:
-        items = db.query(UserInventoryItem).filter_by(user_id=user_id).order_by(
-            UserInventoryItem.id.desc()
-        ).all()
+        items = db.query(UserInventoryItem).filter(
+            UserInventoryItem.user_id == user_id,
+            UserInventoryItem.status == 'active',
+        ).order_by(UserInventoryItem.id.desc()).all()
         return [
             {
+                'id': it.id,  # inventory_item_id для sell/transfer
                 'item_id': it.item_id,
                 'label': it.label,
                 'icon_path': it.icon_path,
                 'emoji': it.emoji or '🎁',
                 'stars_value': int(float(it.stars_value or 0.0)),
+                'sell_price': get_sell_price_stars(
+                    it.item_id, it.stars_value, it.sell_price
+                ),
+                'status': it.status or 'active',
                 'acquired_at': _fmt_dt(it.acquired_at),
             }
             for it in items
@@ -689,6 +895,178 @@ def get_user_inventory(user_id: int):
     except Exception as e:
         print(f'[INVENTORY ERROR] {e}')
         return []
+    finally:
+        db.close()
+
+
+class InventoryError(Exception):
+    """Ошибка операции с предметом инвентаря (продажа/передача).
+
+    Несёт машиночитаемый `reason` (not_found | not_owner | not_active |
+    self_transfer | user_not_found), который эндпоинт превращает в HTTP 400
+    с понятным игроку текстом.
+    """
+
+    def __init__(self, message: str, reason: str = 'error'):
+        super().__init__(message)
+        self.message = message
+        self.reason = reason
+
+
+def _inventory_item_payload(item) -> dict:
+    """Публичное представление предмета инвентаря (без скрытых полей).
+
+    buyback_cost НЕ отдаётся: себестоимость откупа — внутренняя механика.
+    """
+    return {
+        'id': item.id,
+        'inventory_item_id': item.id,
+        'item_id': item.item_id,
+        'label': item.label,
+        'icon_path': item.icon_path,
+        'emoji': item.emoji or '🎁',
+        'stars_value': int(float(item.stars_value or 0.0)),
+        'sell_price': get_sell_price_stars(item.item_id, item.stars_value, item.sell_price),
+        'status': item.status or 'active',
+    }
+
+
+def sell_inventory_item(user_id: int, inventory_item_id: int) -> dict:
+    """Продаёт предмет проекту: status -> 'sold', +sell_price в bonus_stars.
+
+    АТОМАРНОСТЬ: предмет и пользователь читаются с FOR UPDATE в ОДНОЙ
+    транзакции, статус и начисление меняются до единственного db.commit().
+    Повторный вызов (гонка двух запросов) получит not_active и ничего не
+    начислит — двойная продажа одного предмета невозможна.
+
+    Деньги начисляются в bonus_stars (бонусные Stars, тратятся наравне с
+    основным балансом, но НЕ пополняют скрытый пул донатов).
+
+    Возвращает {status, item, amount, new_balance, bonus_stars, message}.
+    """
+    db = SessionLocal()
+    try:
+        # Блокируем предмет и игрока от параллельных операций (в PostgreSQL
+        # FOR UPDATE; в SQLite блокировка записи происходит на commit).
+        item = db.query(UserInventoryItem).filter_by(
+            id=int(inventory_item_id)
+        ).with_for_update().first()
+        if item is None:
+            raise InventoryError('Предмет не найден', 'not_found')
+        if int(item.user_id) != int(user_id):
+            raise InventoryError('Это не ваш предмет', 'not_owner')
+        if (item.status or 'active') != 'active':
+            raise InventoryError('Предмет уже продан или подарен', 'not_active')
+
+        user = db.query(User).filter_by(id=user_id).with_for_update().first()
+        if user is None:
+            user = User(id=user_id, balance=0.0, bonus_stars=0.0)
+            db.add(user)
+            db.flush()
+
+        amount = get_sell_price_stars(item.item_id, item.stars_value, item.sell_price)
+        if amount <= 0:
+            raise InventoryError('Некорректная цена продажи предмета', 'no_price')
+
+        item.status = 'sold'
+        item.sold_at = datetime.utcnow()
+        user.bonus_stars = float(
+            int(float(getattr(user, 'bonus_stars', 0.0) or 0.0)) + int(amount)
+        )
+
+        payload = _inventory_item_payload(item)
+        db.commit()  # <- ЕДИНСТВЕННАЯ точка фиксации: статус + начисление
+
+        new_balance = get_total_stars(user)
+        _log(f'[INVENTORY SELL] user={user_id} item#{item.id} ({item.label}) '
+             f'+{amount} ⭐ в bonus_stars. Баланс: {new_balance}')
+        return {
+            'status': 'success',
+            'item': payload,
+            'item_id': item.item_id,
+            'label': item.label,
+            'amount': int(amount),
+            'new_balance': new_balance,
+            'stars_balance': int(float(user.balance or 0.0)),
+            'bonus_stars': int(float(user.bonus_stars or 0.0)),
+            'message': f'Продано! +{int(amount)} ⭐',
+        }
+    except InventoryError:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        _log(f'[INVENTORY SELL ERROR] user={user_id} item={inventory_item_id}: {e}')
+        raise InventoryError('Ошибка сервера при продаже предмета', 'server_error')
+    finally:
+        db.close()
+
+
+def transfer_inventory_item(user_id: int, inventory_item_id: int,
+                            target_user_id: int) -> dict:
+    """Дарит предмет другому игроку: user_id -> target, статус остаётся 'active'.
+
+    Валидация (всё — одной транзакцией с FOR UPDATE на предмете):
+      - предмет существует, принадлежит caller'у и активен (not_active
+        исключает повторную отправку уже проданного/подаренного предмета);
+      - target_user_id существует в БД и != caller (самоссылка запрещена).
+
+    АТОМАРНОСТЬ: смена владельца и отметка transferred_at фиксируются одним
+    db.commit(). После успеха возвращает snapshot предмета и label — по ним
+    эндпоинт шлёт получателю push «🎁 Вам подарили предмет [Название]!»
+    (отправка — вне транзакции: доставить сообщение можно и после фиксации,
+    но откатывать уже подаренный предмет из-за таймаута Telegram нельзя).
+    """
+    try:
+        target_id = int(target_user_id)
+    except (TypeError, ValueError):
+        raise InventoryError('Некорректный ID получателя', 'bad_target')
+    if target_id == int(user_id):
+        raise InventoryError('Нельзя подарить предмет самому себе', 'self_transfer')
+
+    db = SessionLocal()
+    try:
+        item = db.query(UserInventoryItem).filter_by(
+            id=int(inventory_item_id)
+        ).with_for_update().first()
+        if item is None:
+            raise InventoryError('Предмет не найден', 'not_found')
+        if int(item.user_id) != int(user_id):
+            raise InventoryError('Это не ваш предмет', 'not_owner')
+        if (item.status or 'active') != 'active':
+            raise InventoryError('Предмет уже продан или подарен', 'not_active')
+
+        target = db.query(User).filter_by(id=target_id).first()
+        if target is None:
+            raise InventoryError('Получатель не найден в Onyx', 'user_not_found')
+
+        item.user_id = target_id
+        item.transferred_at = datetime.utcnow()
+
+        payload = _inventory_item_payload(item)
+        item_label = item.label
+        db.commit()  # <- ЕДИНСТВЕННАЯ точка фиксации смены владельца
+
+        _log(f'[INVENTORY GIFT] user={user_id} -> user={target_id} '
+             f'item#{item.id} ({item_label})')
+        return {
+            'status': 'success',
+            'item': payload,
+            'item_id': item.item_id,
+            'label': item_label,
+            'target_user_id': target_id,
+            'new_balance': get_total_stars(
+                db.query(User).filter_by(id=user_id).first()
+            ),
+            'message': f'Подарок отправлен: {item_label}',
+        }
+    except InventoryError:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        _log(f'[INVENTORY GIFT ERROR] user={user_id} item={inventory_item_id}: {e}')
+        raise InventoryError('Ошибка сервера при передаче предмета', 'server_error')
     finally:
         db.close()
 

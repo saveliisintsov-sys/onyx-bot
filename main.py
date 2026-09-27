@@ -18,6 +18,7 @@ from bot import router as bot_router
 # Импортируем логику рулетки, донатов, ежедневной серии (streaks) и рефералов
 from game_logic import (
     REFERRAL_SHARE_TEXT,
+    InventoryError,
     ReferralError,
     SpinLimitError,
     StreakAlreadyClaimedError,
@@ -33,6 +34,8 @@ from game_logic import (
     handle_free_spin,
     handle_paid_spin,
     process_referral,
+    sell_inventory_item,
+    transfer_inventory_item,
     update_daily_streak,
 )
 # Импортируем модель пользователя и функцию чтения записи юзера
@@ -510,6 +513,79 @@ async def get_inventory(current_user_id: int = Depends(get_current_user)):
     except Exception as e:
         print(f"[INVENTORY API ERROR] {e}")
         return {"status": "error", "message": "Ошибка получения инвентаря"}
+
+
+# ---------------------------------------------------------------------------
+# 4d. ИНВЕНТАРЬ: ПРОДАЖА И ПЕРЕДАЧА ПРЕДМЕТОВ
+# ---------------------------------------------------------------------------
+# Бизнес-логика (атомарность, анти-фрод) — в game_logic.sell_inventory_item /
+# transfer_inventory_item; эндпоинты тонкие. Скрытая механика откупа
+# (buyback_cost, donation_bank) фронтенду НЕ отдаётся НИ в одном ответе.
+
+
+class SellItemRequest(BaseModel):
+    inventory_item_id: int
+
+
+class TransferItemRequest(BaseModel):
+    inventory_item_id: int
+    target_user_id: int
+
+
+async def _notify_item_gift(target_user_id: int, label: str):
+    """Push-уведомление получателю подарка через aiogram-бота.
+
+    Ошибка доставки (пользователь заблокировал бота и т.п.) НЕ отменяет
+    уже состоявшуюся передачу предмета — только логируется.
+    """
+    try:
+        await bot.send_message(
+            chat_id=target_user_id,
+            text=f'🎁 Вам подарили предмет {label}!',
+        )
+    except Exception as e:
+        print(f"[INVENTORY GIFT NOTIFY] user={target_user_id}: {e}")
+
+
+@app.post("/api/inventory/sell")
+@app.post("/inventory/sell")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def inventory_sell(req: SellItemRequest,
+                         current_user_id: int = Depends(get_current_user)):
+    """Продать предмет проекту: +sell_price в bonus_stars (атомарно)."""
+    try:
+        result = await asyncio.to_thread(
+            sell_inventory_item, current_user_id, int(req.inventory_item_id)
+        )
+        return result
+    except InventoryError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[INVENTORY SELL API ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при продаже предмета")
+
+
+@app.post("/api/inventory/transfer")
+@app.post("/inventory/transfer")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def inventory_transfer(req: TransferItemRequest,
+                             current_user_id: int = Depends(get_current_user)):
+    """Подарить предмет другому игроку + push-уведомление получателю."""
+    try:
+        result = await asyncio.to_thread(
+            transfer_inventory_item,
+            current_user_id,
+            int(req.inventory_item_id),
+            int(req.target_user_id),
+        )
+    except InventoryError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[INVENTORY TRANSFER API ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при передаче предмета")
+
+    # Предмет уже зафиксирован за получателем — пуш вне транзакции,
+    # его ошибка не отменяет подарок (только лог).
+    await _notify_item_gift(int(req.target_user_id), result.get('label', ''))
+    return result
 
 
 @app.post("/api/buy-stars")

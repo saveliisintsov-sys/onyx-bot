@@ -2930,3 +2930,59 @@ body {
     .admin-grant-row-btn { padding: 5px 6px; }
     .admin-user-name { max-width: 60px; }
 }
+
+/* --- ПОДАРИТЬ ПРЕДМЕТ: поля gift-модалки (переиспользует .streak-modal) --- */
+.gift-field {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 6px 0 0;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #fff;
+    font-size: 14px;
+    font-family: inherit;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.gift-field:focus {
+    border-color: #a855f7;
+    box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.25);
+}
+
+.gift-field option {
+    background: #14101f;
+    color: #fff;
+}
+
+.gift-field::placeholder {
+    color: rgba(255, 255, 255, 0.35);
+}
+
+/* Убираем стрелки number-инпута в Telegram WebView */
+.gift-field[type="number"]::-webkit-outer-spin-button,
+.gift-field[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.gift-result {
+    min-height: 18px;
+    margin: 8px 0 2px;
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: center;
+    color: #ff6b81;
+}
+
+.gift-result.ok {
+    color: #00ffa6;
+}
+
+.gift-result:empty {
+    display: none;
+}
+

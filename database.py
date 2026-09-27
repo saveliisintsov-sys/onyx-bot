@@ -120,6 +120,16 @@ class JackpotPool(Base):
     current_amount = Column(Float, default=0.0)  # legacy копилка (не используется для выдачи)
     target_amount = Column(Float, default=5000.0)  # legacy цель копилки
     bank_balance = Column(Float, nullable=False, default=0.0)  # НЕВИДИМЫЙ БАНК (источник правды)
+    # donation_bank — ПУЛ РЕАЛЬНЫХ ДОНАТОВ (скрытый алгоритм откупа предметов).
+    #   В отличие от bank_balance, сюда попадают СТРОГО реальные деньги:
+    #     • 80% от каждой успешной оплаты Telegram Stars (process_donation);
+    #     • та доля комиссии платного прокрута, которая оплачена «купленными»
+    #       звёздами (balance), а НЕ бонусными/реферальными (bonus_stars).
+    #   Бесплатные прокруты, реферальные и промо-бонусы пул НЕ пополняют.
+    #   Предмет из пула донатов выдаётся только если
+    #       donation_bank >= buyback_cost * 1.20,
+    #   после чего из пула списывается buyback_cost * 1.20.
+    donation_bank = Column(Float, nullable=False, default=0.0)
 
 
 class UserInventoryItem(Base):
@@ -127,6 +137,21 @@ class UserInventoryItem(Base):
 
     Записывается на сервере в момент выпадения на платной рулетке.
     user_id ссылается на users.id (внешний ключ).
+
+    Жизненный цикл предмета (status):
+      'active'      — предмет у владельца и доступен для продажи/передачи;
+      'sold'        — продан проекту (POST /api/inventory/sell): продать дважды
+                      невозможно, т.к. повторный запрос получит not_active;
+      'transferred' — подарен другому игроку (POST /api/inventory/transfer):
+                      user_id переписывается на получателя, и предмет СНОВА
+                      становится 'active' уже у него.
+
+    sell_price — ФИКСИРОВАННАЯ цена продажи предмета (начисляется в bonus_stars).
+    Фиксируется в момент выпадения, чтобы цена не «поехала» при изменении каталога.
+
+    buyback_cost — СЕБЕСТОИМОСТЬ ОТКУПА предмета из скрытого пула донатов
+    (donation_bank). Фиксируется в момент выпадения и в API/UI НЕ отдаётся:
+    для игрока выпадение выглядит абсолютно случайным.
     """
     __tablename__ = 'user_inventory'
 
@@ -139,6 +164,16 @@ class UserInventoryItem(Base):
     stars_value = Column(Float, nullable=False, default=0.0)  # Стоимость NFT в Stars
     acquired_at = Column(DateTime, nullable=False,
                          default=datetime.datetime.utcnow)  # Дата получения NFT
+    # Статус предмета: 'active' | 'sold' | 'transferred' (см. docstring выше).
+    status = Column(String, nullable=False, default='active', index=True)
+    # Фиксированная цена продажи проекта (Stars) — начисляется в bonus_stars.
+    sell_price = Column(Float, nullable=False, default=0.0)
+    # СЕБЕСТОИМОСТЬ ОТКУПА из пула донатов (скрытая механика, в API не отдаётся).
+    buyback_cost = Column(Float, nullable=False, default=0.0)
+    # Момент продажи предмета проекту (NULL, пока предмет активен).
+    sold_at = Column(DateTime, nullable=True)
+    # Момент передачи предмета другому игроку (NULL, если не дарили).
+    transferred_at = Column(DateTime, nullable=True)
 
 
 class ReferralTransaction(Base):
@@ -298,6 +333,7 @@ def _seed_defaults():
                     current_amount=0.0,
                     target_amount=5000.0,
                     bank_balance=0.0,
+                    donation_bank=0.0,
                 )
                 db.add(pool)
                 db.commit()
@@ -540,6 +576,19 @@ def _migrate_existing_tables():
                     conn.commit()
                 print('[DB MIGRATION] Добавлена колонка jackpot_pool.bank_balance (с переносом legacy-банка)')
 
+            # 1d. donation_bank — ПУЛ РЕАЛЬНЫХ ДОНАТОВ (скрытый откуп предметов).
+            #     При миграции переносим в него уже накопленный банк, чтобы
+            #     существующие накопления проекта не обнулились.
+            if 'donation_bank' not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text("ALTER TABLE jackpot_pool ADD COLUMN donation_bank FLOAT DEFAULT 0.0"))
+                    conn.execute(text(
+                        "UPDATE jackpot_pool SET donation_bank = "
+                        "COALESCE(bank_balance, total_stars_bank, 0.0)"
+                    ))
+                    conn.commit()
+                print('[DB MIGRATION] Добавлена колонка jackpot_pool.donation_bank (пул реальных донатов)')
+
         # 2. Таблица инвентаря NFT создается через create_all выше,
         #    но на случай старых версий SQLAlchemy продублируем проверку.
         if 'user_inventory' not in inspector.get_table_names():
@@ -557,6 +606,45 @@ def _migrate_existing_tables():
                 ))
                 conn.commit()
             print('[DB MIGRATION] user_inventory.acquired_at приведён к каноническому формату')
+
+        # 4. Продажа/передача предметов: status + sell_price + отметки времени.
+        #    Отдельная ветка (не elif!), иначе на свежей БД ветка 3 («elif»)
+        #    проглотила бы миграцию инвентаря.
+        if 'user_inventory' in inspector.get_table_names():
+            inv_columns = {c['name'] for c in inspector.get_columns('user_inventory')}
+            inv_migrations = (
+                # status: 'active' (можно продать/подарить) | 'sold' | 'transferred'
+                ('status', "ALTER TABLE user_inventory ADD COLUMN status VARCHAR DEFAULT 'active'"),
+                # sell_price: фиксированная цена продажи проекта (в bonus_stars)
+                ('sell_price', "ALTER TABLE user_inventory ADD COLUMN sell_price FLOAT DEFAULT 0.0"),
+                # buyback_cost: СЕБЕСТОИМОСТЬ ОТКУПА из скрытого пула донатов.
+                # В API/UI не отдаётся — нужна только серверной механике откупа.
+                ('buyback_cost', "ALTER TABLE user_inventory ADD COLUMN buyback_cost FLOAT DEFAULT 0.0"),
+                ('sold_at', "ALTER TABLE user_inventory ADD COLUMN sold_at DATETIME"),
+                ('transferred_at', "ALTER TABLE user_inventory ADD COLUMN transferred_at DATETIME"),
+            )
+            for col_name, ddl in inv_migrations:
+                if col_name in inv_columns:
+                    continue
+                with engine.connect() as conn:
+                    conn.execute(text(ddl))
+                    conn.commit()
+                print(f'[DB MIGRATION] Добавлена колонка user_inventory.{col_name}')
+
+            # Legacy-предметы (созданные до появления status) не должны «залипнуть»
+            # в NULL — иначе они не попали бы ни в витрину, ни в продажу.
+            with engine.connect() as conn:
+                conn.execute(text(
+                    "UPDATE user_inventory SET status = 'active' "
+                    "WHERE status IS NULL OR status = ''"
+                ))
+                conn.execute(text(
+                    "UPDATE user_inventory SET sell_price = 0.0 WHERE sell_price IS NULL"
+                ))
+                conn.execute(text(
+                    "UPDATE user_inventory SET buyback_cost = 0.0 WHERE buyback_cost IS NULL"
+                ))
+                conn.commit()
     except Exception as e:
         print(f'[DB MIGRATION ERROR] {e}')
 
