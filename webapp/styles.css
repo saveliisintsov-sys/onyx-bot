@@ -1598,38 +1598,135 @@ body {
   100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); }
 }
 
-/* INVENTORY REFACTOR STYLES */
-.inventory-item-card {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 16px;
-    padding: 16px;
-    margin-bottom: 12px;
-    display: flex;
-    align-items: center;
-    gap: 15px;
-    backdrop-filter: blur(10px);
-    transition: transform 0.2s ease, background 0.2s ease;
+/* ==========================================================================
+   ИНВЕНТАРЬ: CSS GRID 2 колонки (3 на широких экранах) + премиальные карточки
+   ========================================================================== */
+.inventory-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    /* Прокрутка длинного списка — без подрезания теней карточек */
+    max-height: 52vh;
+    overflow-y: auto;
+    padding: 2px 4px 2px 2px;
+    margin-bottom: 10px;
 }
 
-.inventory-item-card:hover {
+/* 3 колонки на планшетах/широких экранах (>480px) */
+@media (min-width: 480px) {
+    .inventory-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Карточка предмета: колонка «иконка -> название -> кнопки» */
+.inventory-card,
+.inventory-item-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 180px;
+    padding: 12px;
+    border-radius: 16px;
     background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+    position: relative;
+    min-width: 0;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.08);
+    transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.inventory-card:hover,
+.inventory-item-card:hover {
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(168, 85, 247, 0.35);
     transform: translateY(-2px);
 }
 
+/* Иконка предмета: ЖЁСТКО ограничена — не вылезает за карточку и не
+   перекрывает кнопки (картинки NFT бывают 512x512 и более). */
+.inventory-card .item-icon,
+.inventory-card img,
+.inventory-item-card .item-icon,
 .inventory-item-asset {
-    width: 80px;
-    height: 80px;
+    max-width: 80px;
+    max-height: 80px;
+    width: auto;
+    height: auto;
     object-fit: contain;
-    filter: drop-shadow(0 0 12px rgba(168, 85, 247, 0.4));
+    margin: 8px auto;
     flex-shrink: 0;
+    filter: drop-shadow(0 0 12px rgba(168, 85, 247, 0.4));
 }
 
+/* Название предмета под иконкой (в одну строку с многоточием) */
+.inventory-item-name {
+    width: 100%;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: rgba(255, 255, 255, 0.9);
+    margin: 2px 0 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Кнопки — СТРОГО снизу под картинкой и названием, прижаты к низу карточки */
 .inventory-actions {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    flex-shrink: 0;
+    gap: 6px;
+    width: 100%;
+    margin-top: auto;
+}
+
+/* Компактные кнопки карточки (Продать / Подарить / legacy) */
+.inventory-actions button {
+    display: block;
+    width: 100%;
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    border-radius: 10px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: inherit;
+    transition: transform 0.1s ease, filter 0.2s ease, background 0.2s ease;
+}
+
+.inventory-actions button:active { transform: scale(0.97); }
+
+/* «💰 Продать за N ⭐» — акцентная фиолетовая */
+.inventory-actions .btn-item-sell {
+    background: linear-gradient(135deg, #a855f7 0%, #7c3aed 100%);
+    border: none;
+    color: #fff;
+    box-shadow: 0 6px 16px rgba(168, 85, 247, 0.35);
+}
+.inventory-actions .btn-item-sell:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+/* «🎁 Подарить другу» — второстепенная стеклянная */
+.inventory-actions .btn-item-gift {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: rgba(255, 255, 255, 0.85);
+}
+
+/* Legacy-кнопки demo-предметов (Обменять/Вывести) — тот же компактный стиль */
+.inventory-actions .btn-item-ghost {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.6);
 }
 
 .placeholder-item {
@@ -1647,6 +1744,18 @@ body {
     color: rgba(255, 255, 255, 0.2);
     font-size: 24px;
     font-weight: 700;
+}
+
+/* Узкие экраны iPhone (375–390px): карточки компактнее, ничего не слипается */
+@media (max-width: 390px) {
+    .inventory-grid { gap: 10px; }
+    .inventory-card,
+    .inventory-item-card { padding: 10px; min-height: 172px; }
+    .inventory-card .item-icon,
+    .inventory-card img,
+    .inventory-item-asset { max-width: 72px; max-height: 72px; }
+    .inventory-item-name { font-size: 11px; margin-bottom: 8px; }
+    .inventory-actions button { padding: 8px 10px; font-size: 12px; }
 }
 
 #home-page-container #img-inventory {
@@ -2931,26 +3040,69 @@ body {
     .admin-user-name { max-width: 60px; }
 }
 
-/* --- ПОДАРИТЬ ПРЕДМЕТ: поля gift-модалки (переиспользует .streak-modal) --- */
+/* ==========================================================================
+   ПОДАРИТЬ ПРЕДМЕТ (gift-модалка): премиальная раскладка без слипшихся отступов.
+   База — .streak-modal (стекло/анимация), раскладка — flex-колонка с gap 14px,
+   чтобы заголовок, поля и кнопка никогда не «слипались» на iPhone (375–390px).
+   ========================================================================== */
+.streak-modal-content.transfer-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px;
+}
+
+/* Заголовок + иконка подарка сверху, аккуратный отступ снизу */
+.transfer-modal .streak-header {
+    margin-bottom: 8px;
+}
+.transfer-modal .streak-fire-big {
+    animation: none;               /* без мерцания в рабочем окне */
+    margin-bottom: 8px;
+}
+.transfer-modal .streak-modal-title {
+    margin-bottom: 8px;
+}
+
+/* Описание: читаемое, спокойное */
+.transfer-modal .streak-modal-sub {
+    font-size: 13px;
+    line-height: 1.4;
+    opacity: 0.8;
+    margin-bottom: 6px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.85);
+}
+
+/* Селект друга и инпут Telegram ID — единый премиальный стиль */
 .gift-field {
     width: 100%;
     box-sizing: border-box;
-    margin: 6px 0 0;
+    margin: 0;                     /* отступы делает gap контейнера */
     padding: 12px 14px;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #fff;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
     font-size: 14px;
-    font-family: inherit;
     outline: none;
+    color: #fff;
+    font-family: inherit;
     -webkit-appearance: none;
     appearance: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .gift-field:focus {
     border-color: #a855f7;
     box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.25);
+}
+
+/* Стрелка у select (иконка шеврона) — после -webkit-appearance: none она пропала */
+.transfer-modal select.gift-field {
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='rgba(255,255,255,0.6)' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 14px center;
+    padding-right: 36px;
 }
 
 .gift-field option {
@@ -2968,10 +3120,15 @@ body {
     -webkit-appearance: none;
     margin: 0;
 }
+.gift-field[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
 
+/* Статочная строка (ошибка/успех под полями) */
 .gift-result {
     min-height: 18px;
-    margin: 8px 0 2px;
+    margin: 0;                     /* отступы — за gap контейнера */
     font-size: 12px;
     line-height: 1.4;
     text-align: center;
@@ -2985,4 +3142,34 @@ body {
 .gift-result:empty {
     display: none;
 }
+
+/* Кнопка «🎁 ПОДАРИТЬ» — крупная, акцентная, на всю ширину */
+.transfer-modal #gift-submit-btn {
+    width: 100%;
+    padding: 14px;
+    margin-top: 6px;
+    border-radius: 12px;
+    font-weight: 600;
+    font-size: 15px;
+    background: linear-gradient(135deg, #a855f7 0%, #7c3aed 100%);
+    border: none;
+    color: #fff;
+    letter-spacing: 0.5px;
+    box-shadow: 0 8px 22px rgba(168, 85, 247, 0.35);
+}
+
+.transfer-modal #gift-submit-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+    transform: none;
+}
+
+/* Узкие экраны iPhone (375–390px): модалка компактнее, ничего не слипается */
+@media (max-width: 390px) {
+    .streak-modal-content.transfer-modal { padding: 18px 16px; gap: 12px; }
+    .transfer-modal .streak-modal-sub { font-size: 12.5px; }
+    .gift-field { padding: 11px 12px; font-size: 13.5px; }
+    .transfer-modal #gift-submit-btn { padding: 13px; font-size: 14px; }
+}
+
 

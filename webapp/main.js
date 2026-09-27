@@ -1236,42 +1236,47 @@ function renderInventory() {
         grid.style.display = 'none';
         if (emptyState) emptyState.style.display = 'block';
     } else {
-        grid.style.display = 'flex';
+        grid.style.display = '';  // display: grid задаёт styles.css (.inventory-grid)
         if (emptyState) emptyState.style.display = 'none';
         
         grid.innerHTML = inventory.map((item, index) => {
             // Получаем точный путь к PNG через нашу единую функцию
             const imageSrc = getImageUrl(item.iconPath);
             
+            // Иконка строго классами (.item-icon): размеры ограничивает CSS
+            // (max 80x80, object-fit: contain) — картинка не растягивает карточку.
             let assetHtml = '';
             if (!imageSrc) {
                 console.error(`Missing or broken iconPath for item: ${item.label} (Index: ${index})`, item);
-                assetHtml = `<div class="inventory-item-asset placeholder-item" style="background: rgba(255,255,255,0.05); border: 1px dashed rgba(255,255,255,0.2); border-radius: 12px;"></div>`;
+                assetHtml = `<div class="item-icon placeholder-item"></div>`;
             } else {
-                assetHtml = `<img src="${imageSrc}" class="inventory-item-asset" alt="${item.label}" style="width: 100%; height: 100%; object-fit: contain;" onerror="console.error('Failed to load image asset: ' + this.src)">`;
+                assetHtml = `<img src="${imageSrc}" class="item-icon" alt="${item.label}" onerror="this.outerHTML='<div class=&quot;item-icon placeholder-item&quot;></div>'">`;
             }
             
             // Кнопки продажи/подарка работают только по СЕРВЕРНОМУ id предмета
             // (serverId из GET /api/inventory) — по нему эндпоинты sell/transfer
             // идентифицируют владельца и статус. Локальные demo-предметы без
             // serverId остаются с legacy-кнопками (Обменять/Вывести).
+            // Стили кнопок — только классами (.btn-item-sell/.btn-item-gift/.btn-item-ghost).
             let actionsHtml = '';
             if (item.serverId) {
                 const sellPrice = normalizeStars(item.sellPrice);
                 actionsHtml = `
-                        <button class="btn-shop-buy" onclick="confirmSellItem(${item.serverId})" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 160px; white-space: nowrap; height: auto; background: #a855f7; border: none; font-weight: 700;">💰 Продать за ${sellPrice} ⭐</button>
-                        <button class="btn-shop-buy" onclick="openGiftModal(${item.serverId})" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 160px; white-space: nowrap; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); height: auto; color: rgba(255,255,255,0.85);">🎁 Подарить другу</button>
+                        <button class="btn-item-sell" onclick="confirmSellItem(${item.serverId})">💰 Продать за ${sellPrice} ⭐</button>
+                        <button class="btn-item-gift" onclick="openGiftModal(${item.serverId})">🎁 Подарить другу</button>
                 `;
             } else {
                 actionsHtml = `
-                        <button class="btn-shop-buy" onclick="exchangeItem('${item.id}')" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 120px; white-space: nowrap; height: auto; background: #a855f7; border: none; font-weight: 700;">Обменять</button>
-                        <button class="btn-shop-buy" onclick="withdrawItem('${item.id}')" style="padding: 8px 16px; font-size: 11px; border-radius: 12px; width: 120px; white-space: nowrap; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); height: auto; color: rgba(255,255,255,0.6);">Вывести</button>
+                        <button class="btn-item-sell" onclick="exchangeItem('${item.id}')">Обменять</button>
+                        <button class="btn-item-ghost" onclick="withdrawItem('${item.id}')">Вывести</button>
                 `;
             }
 
+            const safeLabel = String(item.label || '').replace(/"/g, '&quot;');
             return `
-                <div class="inventory-item-card" data-server-id="${item.serverId || ''}" style="justify-content: space-between;">
+                <div class="inventory-card" data-server-id="${item.serverId || ''}">
                     ${assetHtml}
+                    <div class="inventory-item-name" title="${safeLabel}">${safeLabel}</div>
                     <div class="inventory-actions">${actionsHtml}</div>
                 </div>
             `;
@@ -1520,7 +1525,8 @@ async function submitGiftItem() {
         const el = document.getElementById('gift-result');
         if (!el) return;
         el.innerText = text;
-        el.style.color = isError ? '#ff5c7a' : '#00ffa6';
+        // Цвет — классом (.gift-result.ok в styles.css), без inline-стилей.
+        el.classList.toggle('ok', !isError);
     };
 
     if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
