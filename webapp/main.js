@@ -1061,60 +1061,87 @@ function toggleWheelMode() {
 // ==========================================
 // НАВИГАЦИЯ И ИНТЕРФЕЙС
 // ==========================================
+
+// Длительность затухания уходящего экрана (по ТЗ 100-150 мс): пока она идёт,
+// старая страница ещё отрисована (.page-leaving), а новая ещё скрыта, поэтому
+// «всплытие» новой стартует уже после полного затухания предыдущей.
+const PAGE_FADE_MS = 130;
+let pageTransitionTimer = null;
+
+// Подсветка нижнего меню (Bottom Nav). Вынесено из navigateTo: меню должно
+// реагировать мгновенно, а страницы переключаются с плавным переходом.
+function setActiveNavItem(pageId) {
+    document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
+    document.querySelectorAll('.nav-island-circle').forEach(circle => circle.classList.remove('active'));
+    document.querySelectorAll('.nav-island-profile').forEach(prof => prof.classList.remove('active'));
+
+    if (pageId === 'home') {
+        const navHome = document.getElementById('nav-item-home');
+        if (navHome) navHome.classList.add('active');
+    } else if (pageId === 'profile') {
+        const navProfile = document.getElementById('nav-item-profile');
+        if (navProfile) navProfile.classList.add('active');
+        updateProfileData();
+    } else {
+        const navItem = document.getElementById(`nav-item-${pageId}`);
+        if (navItem) navItem.classList.add('active');
+    }
+}
+
 function navigateTo(pageId) {
     // Нижнее меню (Bottom Nav) и переходы между экранами — лёгкая вибрация.
     triggerHaptic('light');
 
-    document.querySelectorAll('.app-page').forEach(page => page.classList.remove('active'));
     const targetPage = document.getElementById(`page-${pageId}`);
-    if (targetPage) targetPage.classList.add('active');
-    
-    document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
-    document.querySelectorAll('.nav-island-circle').forEach(circle => circle.classList.remove('active'));
-    document.querySelectorAll('.nav-island-profile').forEach(prof => prof.classList.remove('active'));
-    
-    if (pageId === 'home') {
-        const navHome = document.getElementById('nav-item-home');
-        if (navHome) navHome.classList.add('active');
-    } else if (pageId === 'profile') {
-        const navProfile = document.getElementById('nav-item-profile');
-        if (navProfile) navProfile.classList.add('active');
-        updateProfileData();
-    } else {
-        const navItem = document.getElementById(`nav-item-${pageId}`);
-        if (navItem) navItem.classList.add('active');
+    setActiveNavItem(pageId);
+
+    const currentPage = document.querySelector('.app-page.active');
+    if (!targetPage || targetPage === currentPage) {
+        updateNavLens();
+        return;
     }
+
+    // Быстрые тапы по меню: отменяем недокрученный переход.
+    clearTimeout(pageTransitionTimer);
+    document.querySelectorAll('.app-page.page-leaving').forEach(
+        (page) => page.classList.remove('page-leaving')
+    );
+
+    // Активной страницы уже нет (тап во время перехода) — показываем сразу,
+    // иначе экран остался бы пустым на время задержки.
+    if (!currentPage) {
+        targetPage.classList.add('active');
+        updateNavLens();
+        return;
+    }
+
+    // 1) Сначала плавно скрываем текущую страницу. Класс .page-leaving держит
+    //    её отрисованной, иначе display: none оборвал бы transition.
+    currentPage.classList.add('page-leaving');
+    currentPage.classList.remove('active');
+
+    // 2) Через 100-150 мс включаем .active новой странице: она всплывает снизу
+    //    вверх (pageFadeIn + transition .page-view.active в styles.css).
+    pageTransitionTimer = setTimeout(() => {
+        pageTransitionTimer = null;
+        document.querySelectorAll('.app-page.page-leaving').forEach(
+            (page) => page.classList.remove('page-leaving')
+        );
+        targetPage.classList.add('active');
+        updateNavLens();
+    }, PAGE_FADE_MS);
+
     updateNavLens();
 }
 
+// Единая точка перехода по id контейнера (кнопка «← НА ГЛАВНУЮ» в рефералах,
+// openReferrals): делегируем в navigateTo — те же плавные переходы.
 function switchScreen(containerId) {
-    document.querySelectorAll('.app-page').forEach(page => {
-        if (page.id === containerId) {
-            page.classList.add('active');
-        } else {
-            page.classList.remove('active');
-        }
-    });
-
-    const pageId = containerId.replace('page-', '');
-    
-    document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
-    document.querySelectorAll('.nav-island-circle').forEach(circle => circle.classList.remove('active'));
-    document.querySelectorAll('.nav-island-profile').forEach(prof => prof.classList.remove('active'));
-    
-    if (pageId === 'home') {
-        const navHome = document.getElementById('nav-item-home');
-        if (navHome) navHome.classList.add('active');
-    } else if (pageId === 'profile') {
-        const navProfile = document.getElementById('nav-item-profile');
-        if (navProfile) navProfile.classList.add('active');
-        updateProfileData();
-    } else {
-        const navItem = document.getElementById(`nav-item-${pageId}`);
-        if (navItem) navItem.classList.add('active');
-    }
-    updateNavLens();
+    const container = document.getElementById(containerId);
+    if (!container || !container.classList.contains('app-page')) return;
+    navigateTo(containerId.replace('page-', ''));
 }
+
 
 function openScreen(screenId) {
     if (screenId === 'inventory') {
@@ -1166,7 +1193,15 @@ window.addEventListener('resize', updateNavLens);
 // ==========================================
 function openInventory() {
     const modal = document.getElementById('inventory-modal');
-    if (modal) modal.classList.add('open');
+    if (modal) {
+        modal.classList.add('open');
+        // Каскадное появление карточек (stagger): класс снимается и ставится
+        // заново, чтобы анимация fadeUp (styles.css) проиграла при каждом
+        // открытии инвентаря, а не только при первой отрисовке сетки.
+        modal.classList.remove('stagger-in');
+        void modal.offsetWidth;
+        modal.classList.add('stagger-in');
+    }
 }
 
 function closeInventory() {
