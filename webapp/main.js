@@ -42,6 +42,34 @@ try {
     /* Fullscreen API may not be available on all clients — silently ignore */
 }
 
+// ==========================================
+// ТАКТИЛЬНЫЙ ОТКЛИК (Telegram Haptic Feedback)
+// ==========================================
+// Единая точка входа для вибрации в Mini App:
+//   'light'   — нижнее меню (Bottom Nav), открытие экранов/модалок;
+//   'medium'  — основные действия: Крутить / Продать / Подарить / Купить;
+//   'heavy'   — редкие «жёсткие» события;
+//   'success' — выигрыш в рулетке, успешная продажа / подарок / покупка.
+// Безопасна вне Telegram и на клиентах без HapticFeedback (тихо игнорируем),
+// поэтому вызывать её можно из любого обработчика без проверок на месте.
+function triggerHaptic(type = 'light') {
+    try {
+        const haptic = window.Telegram?.WebApp?.HapticFeedback;
+        if (!haptic) return;
+        if (type === 'medium') {
+            haptic.impactOccurred('medium');
+        } else if (type === 'heavy') {
+            haptic.impactOccurred('heavy');
+        } else if (type === 'success') {
+            haptic.notificationOccurred('success');
+        } else {
+            haptic.impactOccurred('light');
+        }
+    } catch (e) {
+        /* HapticFeedback недоступен — не мешаем основному сценарию */
+    }
+}
+
 function updateSpinUI() {
     const spinBtn = document.getElementById('spin-btn');
     const spinTimer = document.getElementById('spin-timer');
@@ -703,14 +731,8 @@ function performSubscribeTask(btn) {
 }
 
 async function startReactor() { // 1. ДОБАВЛЕН async!
-    // Вызов тактильного отклика Telegram Haptic Feedback
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('medium');
-        }
-    } catch (e) {
-        console.warn("Haptic feedback failed or not inside Telegram:", e);
-    }
+    // Кнопка «Крутить» — средний (medium) тактильный отклик.
+    triggerHaptic('medium');
 
     if (isSpinning) return;
     
@@ -947,6 +969,9 @@ async function startReactor() { // 1. ДОБАВЛЕН async!
 }
 
 function processWin(sector) {
+    // Выигрыш в рулетке / выпадение предмета — праздничный (success) отклик.
+    triggerHaptic('success');
+
     const container = document.querySelector(".reactor-space.roulette-v2");
     if (container) triggerParticleExplosion(container);
     
@@ -1037,6 +1062,9 @@ function toggleWheelMode() {
 // НАВИГАЦИЯ И ИНТЕРФЕЙС
 // ==========================================
 function navigateTo(pageId) {
+    // Нижнее меню (Bottom Nav) и переходы между экранами — лёгкая вибрация.
+    triggerHaptic('light');
+
     document.querySelectorAll('.app-page').forEach(page => page.classList.remove('active'));
     const targetPage = document.getElementById(`page-${pageId}`);
     if (targetPage) targetPage.classList.add('active');
@@ -1408,6 +1436,8 @@ function _applyServerBalance(newBalance) {
 let pendingSellItem = null;  // { serverId, label, sellPrice }
 
 function confirmSellItem(serverId) {
+    // Кнопка «Продать» — средний тактильный отклик.
+    triggerHaptic('medium');
     const found = _findInventoryByServerId(serverId);
     if (!found.item) {
         if (typeof showStreakToast === 'function') showStreakToast('Предмет не найден в инвентаре');
@@ -1448,7 +1478,7 @@ async function executeSellItem() {
         }
         _removeInventoryCardByServerId(serverId);
         _applyServerBalance(data.new_balance);
-        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) { /* ignore */ }
+        triggerHaptic('success');
         if (typeof showStreakToast === 'function')
             showStreakToast(`💰 «${label}» продан за ${formatStars(sellPrice)} ⭐!`);
     } catch (e) {
@@ -1465,6 +1495,8 @@ let pendingGiftItem = null;  // { serverId, label }
 let giftFriendsLoaded = false;
 
 function openGiftModal(serverId) {
+    // Кнопка «Подарить» — средний тактильный отклик.
+    triggerHaptic('medium');
     const found = _findInventoryByServerId(serverId);
     if (!found.item) {
         if (typeof showStreakToast === 'function') showStreakToast('Предмет не найден в инвентаре');
@@ -1559,7 +1591,7 @@ async function submitGiftItem() {
         closeGiftModal();
         _removeInventoryCardByServerId(serverId);
         _applyServerBalance(data.new_balance);
-        try { window.Telegram.WebApp.HapticFeedback.notificationOccurred('success'); } catch (e) { /* ignore */ }
+        triggerHaptic('success');
         if (typeof showStreakToast === 'function')
             showStreakToast(`🎁 «${label}» подарен! Друг получит уведомление.`);
     } catch (e) {
@@ -1595,11 +1627,7 @@ function exchangeItem(id) {
         currentStars += value;
         updateStarsDisplay();
         
-        try {
-            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-            }
-        } catch (e) {}
+        triggerHaptic('success');
         
         renderInventory();
         
@@ -1608,11 +1636,7 @@ function exchangeItem(id) {
 }
 
 function withdrawItem(id) {
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('medium');
-        }
-    } catch (e) {}
+    triggerHaptic('medium');
     
     alert("Заявка на вывод принята!");
 }
@@ -1657,6 +1681,8 @@ function renderShop() {
 }
 
 async function purchaseWithStars(itemId) {
+    // Кнопка «Купить» — средний тактильный отклик.
+    triggerHaptic('medium');
     const product = shopProducts.find(p => p.id === itemId);
     if (!product) return;
     
@@ -1692,11 +1718,7 @@ async function purchaseWithStars(itemId) {
                     // Платёж прошёл — списываем локально (сервер зачислит через successful_payment)
                     currentStars -= product.price;
                     if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
-                    try {
-                        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                            window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-                        }
-                    } catch (hapticError) {}
+                    triggerHaptic('success');
                     openModalWindow("УСПЕШНО", `Куплен бустер: ${product.name}!\nАктивировано: ${product.description}.`, "ОТЛИЧНО", "close");
                 } else {
                     openModalWindow("ОШИБКА", "Оплата отменена или не удалась.", "ЗАКРЫТЬ", "close");
@@ -1715,6 +1737,8 @@ async function purchaseWithStars(itemId) {
 }
 
 async function initiatePayment(amount) {
+    // Кнопка «Купить» (пополнение баланса) — средний тактильный отклик.
+    triggerHaptic('medium');
     console.log("Запрос на покупку: " + amount + " Stars");
 
     const tg = window.Telegram?.WebApp;
@@ -1747,6 +1771,7 @@ async function initiatePayment(amount) {
             window.Telegram.WebApp.openInvoice(data.invoice_link, (status) => {
                 if (status === 'paid') {
                     // Оптимистично показываем начисление...
+                    triggerHaptic('success');
                     currentStars += amount;
                     if (typeof updateStarsDisplay === 'function') {
                         updateStarsDisplay();
@@ -1870,11 +1895,7 @@ function updateProfileData() {
 }
 
 function openSettings() {
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
-        }
-    } catch (e) {}
+    triggerHaptic('light');
     
     const fastSpin = localStorage.getItem('onyx_fast_spin') === 'true';
     
@@ -1896,11 +1917,7 @@ window.toggleFastSpin = function(checked) {
 };
 
 function openSupport() {
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
-        }
-    } catch (e) {}
+    triggerHaptic('light');
     openModalWindow("ПОДДЕРЖКА", "По всем вопросам и предложениям пишите в нашу официальную службу поддержки:\n\n@onyx_reactor_support", "ПОНЯТНО", "close");
 }
 
@@ -2070,14 +2087,8 @@ function spinRoulette(mode) {
         navigateTo('reactor');
     }
     
-    // Тактильный фидбек для Telegram
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('medium');
-        }
-    } catch (e) {
-        console.warn("Haptic Feedback недоступен:", e);
-    }
+    // Тактильный фидбек для Telegram («Крутить»).
+    triggerHaptic('medium');
     
     // Устанавливаем статус вращения
     if (typeof isSpinning !== 'undefined') {
@@ -2279,17 +2290,17 @@ function triggerParticleExplosion(container) {
 // streak_rewards) и POST /api/streak/claim (начисление Stars на баланс).
 // Переменные состояния (streakDays / canClaimStreak / streakRewards) объявлены
 // в начале файла вместе с остальными глобальными переменными.
-// Тактильный отклик Telegram (безопасен вне Telegram и без HapticFeedback).
+// Тактильный отклик Telegram для ежедневной серии: делегирует общему хелперу
+// triggerHaptic() и дополнительно умеет 'error' (уведомление об ошибке).
 function streakHaptic(type) {
-    try {
-        const tg = window.Telegram && window.Telegram.WebApp;
-        if (!tg || !tg.HapticFeedback) return;
-        if (type === 'success' || type === 'error') {
-            tg.HapticFeedback.notificationOccurred(type);
-        } else {
-            tg.HapticFeedback.impactOccurred(type || 'light');
-        }
-    } catch (e) { /* HapticFeedback недоступен */ }
+    if (type === 'error') {
+        try {
+            const tg = window.Telegram && window.Telegram.WebApp;
+            if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
+        } catch (e) { /* HapticFeedback недоступен */ }
+        return;
+    }
+    triggerHaptic(type);
 }
 
 // Русское склонение слова «день» для текста серии.
@@ -2666,11 +2677,7 @@ function generateAndSetLink() {
  */
 function openReferrals() {
     // 0) Тактильный отклик (может отсутствовать в старых клиентах).
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('light');
-        }
-    } catch (e) { /* haptic may be unavailable */ }
+    triggerHaptic('light');
 
     // 1) Мгновенно заполняем #ref-link-input значением getReferralLink().
     try {
@@ -2816,11 +2823,7 @@ function copyReferralLink() {
     if (input) input.value = link;
 
     const onCopied = function () {
-        try {
-            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-            }
-        } catch (e) { /* haptic unavailable */ }
+        triggerHaptic('success');
         if (typeof showStreakToast === 'function') {
             showStreakToast('Ссылка скопирована!');
         } else if (typeof openModalWindow === 'function') {
@@ -2915,11 +2918,8 @@ async function shareReferralLink() {
             if (typeof showStreakToast === 'function') showStreakToast('Ссылка скопирована!');
         });
     }
-    try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.notificationOccurred('success');
-        }
-    } catch (e) { /* haptic unavailable */ }
+    // Поделились ссылкой — праздничный тактильный отклик.
+    triggerHaptic('success');
 }
 
 /** POST /api/referrals/claim-milestone — забрать free spin за порог друзей. */
@@ -2929,10 +2929,9 @@ async function claimReferralMilestone() {
         if (typeof showStreakToast === 'function') showStreakToast('Награда пока недоступна 😉');
         return;
     }
+    // Кнопка «Забрать» — средний тактильный отклик.
+    triggerHaptic('medium');
     try {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-            window.Telegram.WebApp.HapticFeedback.impactOccurred('medium');
-        }
         const data = await apiFetch('/api/referrals/claim-milestone', { method: 'POST' });
         if (data && data.status === 'success') {
             if (typeof showStreakToast === 'function') {
@@ -3005,12 +3004,9 @@ function adminNotify(text) {
     console.log('[ADMIN]', text);
 }
 
-/** Тактильный отклик Telegram (если доступен). */
+/** Тактильный отклик Telegram для админки — общий хелпер triggerHaptic(). */
 function adminHaptic(style) {
-    try {
-        const hf = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback;
-        if (hf && typeof hf.impactOccurred === 'function') hf.impactOccurred(style || 'light');
-    } catch (e) { /* ignore */ }
+    triggerHaptic(style || 'light');
 }
 
 /** Показывает кнопку «👑 Admin Panel» в профиле только админу. */

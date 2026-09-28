@@ -3172,4 +3172,116 @@ body {
     .transfer-modal #gift-submit-btn { padding: 13px; font-size: 14px; }
 }
 
+/* ==========================================================================
+   🫳 HAPTIC / PRESS FEEDBACK — визуальная часть тактильного отклика.
+   Единый «продавливающий» эффект нажатия для всех кнопок, нижнего меню
+   (Bottom Nav) и кликабельных карточек:
+       transition: transform 0.1s ease;
+       :active    { transform: scale(0.96); }
+   Цвета, тени, размеры, отступы и раскладка НЕ меняются: там, где у элемента
+   уже были свои transition-свойства (цвет / фон / бордер), они сохранены
+   ниже и лишь дополнены transform 0.1s ease. Секция в конце файла намеренно:
+   для правил одинаковой специфичности она переопределяет прежние значения
+   (0.93 / 0.95 / 0.97 / 0.98) единым scale(0.96).
+   Тактильная часть — main.js: triggerHaptic().
+   ========================================================================== */
+.btn,
+button,
+.card,
+.onyx-card,
+.menu-card,
+.nav-item,
+.nav-island-circle,
+.nav-island-profile,
+.stat-glass-card,
+.tg-menu-item,
+.shop-item-card,
+.inventory-card,
+.inventory-item-card,
+.streak-live-badge,
+.admin-tab,
+.admin-btn,
+.admin-save-btn,
+.admin-grant-row-btn,
+#buy-stars-btn {
+    transition: transform 0.1s ease;
+}
+
+/* Прежние transition-свойства элементов + добавленный transform 0.1s ease */
+.nav-item { transition: color 0.3s, transform 0.1s ease; }
+.nav-island-circle { transition: color 0.3s, transform 0.1s ease; }
+.nav-island-profile { transition: transform 0.1s ease, border-color 0.3s; }
+.btn-inventory { transition: background 0.2s, transform 0.1s ease; }
+.btn-core-spin { transition: background 0.3s, transform 0.1s ease; }
+.btn-close-modal { transition: color 0.2s, background 0.2s, transform 0.1s ease; }
+.btn-task-action { transition: background 0.2s, transform 0.1s ease; }
+.btn-donate { transition: background 0.2s, transform 0.1s ease, border-color 0.2s; }
+.btn-shop-buy { transition: background 0.2s ease, transform 0.1s ease, border-color 0.2s ease; }
+.btn-modal-action { transition: transform 0.1s ease, background 0.2s ease, border-color 0.2s ease; }
+.shop-item-card { transition: transform 0.1s ease, border-color 0.2s ease; }
+.stat-glass-card { transition: transform 0.1s ease, background-color 0.2s ease; }
+.tg-menu-item { transition: background 0.2s, transform 0.1s ease, border-color 0.2s; }
+.inventory-card,
+.inventory-item-card { transition: transform 0.1s ease, background 0.2s ease, border-color 0.2s ease; }
+.inventory-actions button { transition: transform 0.1s ease, filter 0.2s ease, background 0.2s ease; }
+.streak-live-badge { transition: transform 0.1s ease, border-color 0.25s ease; }
+.admin-tab { transition: background 0.2s, color 0.2s, border-color 0.2s, transform 0.1s ease; }
+.admin-btn { transition: background 0.2s, transform 0.1s ease; }
+.btn-claim-streak { transition: transform 0.1s ease, filter 0.2s ease, background 0.3s ease; }
+.btn-copy-link { transition: background 0.2s, transform 0.1s ease; }
+.btn-share-link { transition: transform 0.1s ease, box-shadow 0.2s; }
+.btn-milestone-claim { transition: background 0.2s, transform 0.1s ease, opacity 0.2s; }
+.referral-back-btn { transition: background 0.2s, transform 0.1s ease, border-color 0.2s; }
+
+/* Само нажатие: единый scale(0.96) на все кнопки / меню / карточки */
+.btn:active,
+button:active,
+.card:active,
+.onyx-card:active,
+.menu-card:active,
+.nav-item:active,
+.nav-island-circle:active,
+.nav-island-profile:active,
+.stat-glass-card:active,
+.tg-menu-item:active,
+.shop-item-card:active,
+.inventory-card:active,
+.inventory-item-card:active,
+.streak-live-badge:active,
+.btn-inventory:active,
+.btn-core-spin:active,
+.btn-close-modal:active,
+.btn-task-action:active,
+.btn-donate:active,
+.btn-shop-buy:active,
+.btn-modal-action:active,
+.btn-claim-streak:active,
+.btn-copy-link:active,
+.btn-share-link:active,
+.btn-milestone-claim:not(:disabled):active,
+.referral-back-btn:active,
+.inventory-actions button:active,
+.admin-tab:active,
+.admin-btn:active {
+    transform: scale(0.96);
+}
+
+/* Карточки главного экрана «дышат» (@keyframes onyx-breathe анимирует
+   transform) — без отключения анимации нажатие было бы не видно, поэтому на
+   время тапа дыхание снимаем (как это делает существующее правило :hover). */
+#home-page-container .onyx-card:active,
+#home-page-container .menu-card:active {
+    transform: scale(0.96);
+}
+#home-page-container .onyx-card:active {
+    animation: none;
+}
+
+/* «КУПИТЬ STARS» пульсирует инлайновой @keyframes pulse (index.html), которая
+   тоже анимирует transform и перебивала бы :active — глушим её на время тапа. */
+#buy-stars-btn:active {
+    transform: scale(0.96);
+    animation: none !important;
+}
+
 
