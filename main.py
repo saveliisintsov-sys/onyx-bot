@@ -48,6 +48,7 @@ from security import AuthContext, get_auth_context, get_current_user
 from broadcast_engine import broadcast_promo, start_scheduler, stop_scheduler_async
 # Админ-панель: доступ строго по Telegram ID (X-Telegram-Id + подписанный initData)
 from admin_router import admin_router
+from auction import auction_router
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -666,6 +667,15 @@ async def api_broadcast(
 #                   поэтому нужен и «голый» вариант).
 app.include_router(admin_router)
 app.include_router(admin_router, prefix="/api", include_in_schema=False)
+
+
+# ---------------------------------------------------------------------------
+# 5b. Горячий Аукцион (лот + ставки) — та же схема двойного префикса, что и админка:
+#   /auction/*      — прямой доступ к бэкенду (dev, docker network);
+#   /api/auction/*  — прод через nginx (срезает /api/ при проксировании).
+# ---------------------------------------------------------------------------
+app.include_router(auction_router)
+app.include_router(auction_router, prefix="/api", include_in_schema=False)
 
 
 # ---------------------------------------------------------------------------

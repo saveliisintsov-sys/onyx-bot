@@ -3399,3 +3399,232 @@ if (document.readyState === 'loading') {
     initAdminPanel();
 }
 
+// ==========================================================
+// 🔥 ГОРЯЧИЙ АУКЦИОН (Hot Auction)
+// Источник правды — бэкенд (auction.py):
+//   GET  /api/auction/current — активный лот, цена, лидер, time_left_seconds;
+//   POST /api/auction/bid     — ставка {lot_id} -> новая витрина + new_balance.
+// Клиент НЕ считает цену сам: текущая цена/следующая ставка/таймер приходят
+// с сервера. Polling раз в 2 секунды показывает ставки других игроков;
+// между опросами таймер «тикает» локально (deadline = now + time_left).
+// ==========================================================
+
+let auctionLot = null;          // последний JSON лота с сервера
+let auctionDeadline = 0;        // локальный дедлайн в мс (Date.now + time_left)
+let auctionPollTimer = null;    // setInterval(2000) — серверный polling
+let auctionTickTimer = null;    // setInterval(250)  — локальный тик таймера
+let auctionBidInFlight = false; // защита от двойных тапов «ПОСТАВИТЬ»
+let auctionLastSeenPrice = -1;  // чтобы подсветить мгновенный рост цены
+
+// Формат MM:SS для крупного отсчёта («00:14 сек»).
+function formatAuctionClock(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return mm + ':' + ss;
+}
+
+// Серверный polling: раз в 2 секунды тянем GET /api/auction/current.
+// Ошибки сети/авторизации только в лог — кнопка остаётся в последнем
+// валидном состоянии, следующий тик polling'a всё синхронизирует.
+async function loadAuctionCurrent() {
+    try {
+        const data = await apiFetch('/api/auction/current', { method: 'GET' });
+        if (data && data.lot_id) applyAuctionLot(data);
+    } catch (e) {
+        console.warn('[AUCTION] current недоступен:', e);
+    }
+}
+
+// Применяем JSON лота: фиксируем локальный дедлайн и перерисовываем UI.
+function applyAuctionLot(data) {
+    const isNewLot = !auctionLot || auctionLot.lot_id !== data.lot_id;
+    auctionLot = data;
+    auctionDeadline = Date.now() + Math.max(0, Number(data.time_left_seconds) || 0) * 1000;
+
+    if (isNewLot) {
+        // Лот сменился (раунд истёк) — подсвечиваем новый предмет.
+        auctionLastSeenPrice = -1;
+        const card = document.getElementById('auction-card');
+        if (card) {
+            card.classList.remove('lot-flash');
+            // Ре-запуск CSS-анимации: reflow между снятием и постановкой класса.
+            void card.offsetWidth;
+            card.classList.add('lot-flash');
+        }
+    }
+    renderAuctionCard();
+    tickAuctionClock();
+    updateAuctionMenuCard();
+}
+
+// Полная перерисовка карточки лота (иконка, редкость, цены, лидер, кнопка).
+function renderAuctionCard() {
+    if (!auctionLot) return;
+    const item = auctionLot.item || {};
+
+    // Свечение карточки по редкости (rare/epic/legendary — styles.css).
+    const card = document.getElementById('auction-card');
+    if (card) card.setAttribute('data-rarity', item.rarity || 'rare');
+
+    const rarityBadge = document.getElementById('auction-rarity');
+    if (rarityBadge) rarityBadge.innerText = String(item.rarity || 'rare').toUpperCase();
+
+    const nameElem = document.getElementById('auction-item-name');
+    if (nameElem) nameElem.innerText = item.label || 'Ценный предмет';
+
+    const valueElem = document.getElementById('auction-item-value');
+    if (valueElem) {
+        valueElem.innerText = item.stars_value
+            ? 'Ценность: ' + formatStars(item.stars_value) + ' ⭐' : '';
+    }
+
+    // 3D-иконка предмета (PNG каталога) с emoji-фолбэком, если файла нет.
+    const iconImg = document.getElementById('auction-icon');
+    const iconEmoji = document.getElementById('auction-emoji');
+    if (iconImg && iconEmoji) {
+        if (item.icon_path) {
+            iconImg.onerror = function () {
+                iconImg.style.display = 'none';
+                iconEmoji.style.display = 'block';
+            };
+            iconImg.onload = function () {
+                iconImg.style.display = 'block';
+                iconEmoji.style.display = 'none';
+            };
+            iconImg.src = item.icon_path;
+            iconImg.alt = item.label || 'lot';
+        } else {
+            iconImg.style.display = 'none';
+        }
+        if (iconImg.style.display !== 'block') iconEmoji.innerText = item.emoji || '🎁';
+    }
+
+    // Текущая цена (мгновенно обновляется после своей ставки и polling'а).
+    const priceElem = document.getElementById('auction-current-price');
+    if (priceElem) {
+        priceElem.innerText = formatStars(auctionLot.current_price) + ' ⭐';
+        if (auctionLastSeenPrice >= 0 && auctionLot.current_price > auctionLastSeenPrice) {
+            priceElem.classList.remove('price-jump');
+            void priceElem.offsetWidth;
+            priceElem.classList.add('price-jump');
+        }
+    }
+    auctionLastSeenPrice = Number(auctionLot.current_price) || 0;
+
+    // Лидер: «Лидирует: @username (350 Stars)».
+    const leaderElem = document.getElementById('auction-leader');
+    if (leaderElem) {
+        if (auctionLot.highest_bidder_name) {
+            leaderElem.innerText = 'Лидирует: ' + auctionLot.highest_bidder_name +
+                ' (' + formatStars(auctionLot.current_price) + ' Stars)';
+            leaderElem.classList.add('has-leader');
+        } else {
+            leaderElem.innerText = 'Пока нет ставок — будь первым!';
+            leaderElem.classList.remove('has-leader');
+        }
+    }
+
+    // Крупная кнопка: «ПОСТАВИТЬ 360 Stars» (следующая ставка с сервера).
+    const btn = document.getElementById('auction-bid-btn');
+    if (btn) {
+        const nextBid = Number(auctionLot.next_bid_price) || 0;
+        btn.innerText = 'ПОСТАВИТЬ ' + formatStars(nextBid) + ' Stars';
+        btn.disabled = auctionBidInFlight || !auctionLot.lot_id;
+    }
+}
+
+// Подпись карточки аукциона на главном экране (как таймер у карточки рулетки).
+function updateAuctionMenuCard() {
+    const sub = document.getElementById('auction-card-sub');
+    if (!sub || !auctionLot) return;
+    const label = (auctionLot.item && auctionLot.item.label) || 'Ценный предмет';
+    sub.innerText = label + ' · ' + formatStars(auctionLot.current_price) + ' ⭐ · ' +
+        formatAuctionClock(Math.max(0, Math.ceil((auctionDeadline - Date.now()) / 1000)));
+}
+
+// Локальный тик таймера (4 Гц): цифры идут плавно между polling'ами.
+// <=5 секунд — красный цвет + пульсация (класс .danger в styles.css).
+function tickAuctionClock() {
+    const valueElem = document.getElementById('auction-timer-value');
+    const timerBox = document.getElementById('auction-timer');
+    if (!valueElem || !timerBox) return;
+
+    if (!auctionLot) {
+        valueElem.innerText = '--:--';
+        timerBox.classList.remove('danger');
+        return;
+    }
+
+    const remainMs = auctionDeadline - Date.now();
+    const remain = Math.max(0, Math.ceil(remainMs / 1000));
+    valueElem.innerText = formatAuctionClock(remain);
+    timerBox.classList.toggle('danger', remain <= 5);
+}
+
+// Ставка: POST /api/auction/bid. Сервер валидирует лот, баланс и «собственную
+// ставку», списывает Stars и СБРАСЫВАЕТ таймер — ответ мгновенно обновляет UI.
+async function placeAuctionBid() {
+    if (auctionBidInFlight || !auctionLot) return;
+    const btn = document.getElementById('auction-bid-btn');
+
+    // Кнопка ставки — средний тактильный отклик (как «Крутить»/«Продать»).
+    triggerHaptic('medium');
+
+    auctionBidInFlight = true;
+    if (btn) {
+        btn.disabled = true;
+        btn.classList.add('bid-sent');
+        setTimeout(function () { btn.classList.remove('bid-sent'); }, 450);
+    }
+
+    try {
+        const data = await apiFetch('/api/auction/bid', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lot_id: auctionLot.lot_id }),
+        });
+        if (data && data.lot_id) {
+            applyAuctionLot(data);
+            // Баланс из ответа сервера — обновляем мгновенно, без ре-запроса.
+            if (typeof data.new_balance === 'number') {
+                currentStars = normalizeStars(data.new_balance);
+                updateStarsDisplay();
+            }
+            if (typeof showStreakToast === 'function') {
+                showStreakToast('🔥 Ставка принята! Таймер продлён до 15 сек.');
+            }
+        }
+    } catch (e) {
+        // 400 (недостаточно Stars / своя ставка / лот истёк) — серверный текст.
+        if (typeof showStreakToast === 'function') {
+            showStreakToast((e && e.message) ? e.message : 'Ставка не прошла. Попробуйте ещё раз.');
+        }
+        // Любая рассинхронизация (например лот сменился) — тут же тянем актуал.
+        loadAuctionCurrent();
+    } finally {
+        auctionBidInFlight = false;
+        if (btn) btn.disabled = false;
+        renderAuctionCard();
+    }
+}
+
+// Старт режима: немедленная загрузка + polling (2 сек) + локальный тикер (0.25с).
+// Polling работает и на других экранах — карточка на главной тоже «живая».
+function initAuction() {
+    loadAuctionCurrent();
+    if (!auctionPollTimer) auctionPollTimer = setInterval(loadAuctionCurrent, 2000);
+    if (!auctionTickTimer) auctionTickTimer = setInterval(tickAuctionClock, 250);
+}
+
+// --- Экспорт в window (inline-обработчики onclick + вызовы из других модулей) ---
+window.placeAuctionBid = placeAuctionBid;
+window.loadAuctionCurrent = loadAuctionCurrent;
+window.initAuction = initAuction;
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAuction);
+} else {
+    initAuction();
+}
+

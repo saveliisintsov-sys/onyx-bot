@@ -3374,3 +3374,417 @@ button:active,
 .inventory-modal.open.stagger-in .inventory-card:nth-child(6) { animation-delay: 0.20s; }
 
 
+
+/* ==========================================================
+   🔥 ГОРЯЧИЙ АУКЦИОН (Hot Auction)
+   Карточка лота светится редкостью предмета: data-rarity на #auction-card
+   задаёт --auc-glow (rare — изумруд, epic — аметист, legendary — золото).
+   ========================================================== */
+
+.auction-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-bottom: 30px;
+}
+
+.auction-menu-card { position: relative; }
+.auction-menu-card .menu-card-icon { filter: drop-shadow(0 0 10px rgba(255, 90, 30, 0.55)); }
+
+.auction-card {
+    --auc-glow: #3ecf8e;
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    margin-top: 10px;
+    padding: 26px 20px 22px;
+    border-radius: 26px;
+    background: linear-gradient(160deg, rgba(30, 30, 46, 0.92), rgba(16, 16, 28, 0.96));
+    border: 1px solid color-mix(in srgb, var(--auc-glow) 35%, transparent);
+    box-shadow: 0 0 42px color-mix(in srgb, var(--auc-glow) 22%, transparent),
+                inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    transition: border-color 0.4s, box-shadow 0.4s;
+}
+
+.auction-card[data-rarity="rare"]      { --auc-glow: #3ecf8e; }
+.auction-card[data-rarity="epic"]      { --auc-glow: #a855f7; }
+.auction-card[data-rarity="legendary"] { --auc-glow: #fbbf24; }
+
+/* Вспышка при смене лота (лот ушёл победителю — прилетел новый) */
+.auction-card.lot-flash { animation: aucLotFlash 0.9s ease; }
+@keyframes aucLotFlash {
+    0%   { box-shadow: 0 0 90px color-mix(in srgb, var(--auc-glow) 75%, transparent); transform: scale(0.97); }
+    100% { box-shadow: 0 0 42px color-mix(in srgb, var(--auc-glow) 22%, transparent); transform: scale(1); }
+}
+
+.auction-rarity-badge {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    font-family: Syncopate, sans-serif;
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 1.5px;
+    color: var(--auc-glow);
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--auc-glow) 45%, transparent);
+    background: color-mix(in srgb, var(--auc-glow) 12%, transparent);
+}
+
+/* 3D-сцена предмета: парящая иконка + радиальное свечение редкости */
+.auction-item-stage {
+    position: relative;
+    width: 150px;
+    height: 150px;
+    margin: 12px 0 6px;
+    perspective: 700px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.auction-icon-glow {
+    position: absolute;
+    inset: -18%;
+    border-radius: 50%;
+    background: radial-gradient(circle, color-mix(in srgb, var(--auc-glow) 40%, transparent) 0%, transparent 65%);
+    filter: blur(14px);
+    animation: aucGlowPulse 2.6s ease-in-out infinite;
+}
+@keyframes aucGlowPulse {
+    0%, 100% { opacity: 0.65; transform: scale(1); }
+    50%      { opacity: 1;    transform: scale(1.08); }
+}
+
+.auction-item-icon {
+    position: relative;
+    width: 128px;
+    height: 128px;
+    object-fit: contain;
+    animation: aucFloat3d 4s ease-in-out infinite;
+    filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.55))
+            drop-shadow(0 0 18px color-mix(in srgb, var(--auc-glow) 45%, transparent));
+}
+
+.auction-item-emoji {
+    position: relative;
+    font-size: 84px;
+    line-height: 1;
+    animation: aucFloat3d 4s ease-in-out infinite;
+    filter: drop-shadow(0 0 18px color-mix(in srgb, var(--auc-glow) 50%, transparent));
+}
+
+@keyframes aucFloat3d {
+    0%, 100% { transform: translateY(0) rotateY(-8deg) rotateX(4deg); }
+    50%      { transform: translateY(-9px) rotateY(8deg) rotateX(-4deg); }
+}
+
+.auction-item-name {
+    font-family: Syncopate, sans-serif;
+    font-size: 17px;
+    font-weight: 900;
+    color: #fff;
+    margin: 6px 0 2px;
+    text-shadow: 0 0 20px color-mix(in srgb, var(--auc-glow) 40%, transparent);
+}
+
+.auction-item-value {
+    font-size: 12px;
+    font-weight: 600;
+
+/* --- Таймер обратного отсчёта ------------------------------------------------ */
+.auction-timer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 4px 0 14px;
+}
+
+.auction-timer-label {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: rgba(255, 255, 255, 0.45);
+    margin-bottom: 2px;
+}
+
+.auction-timer-value {
+    font-family: Syncopate, sans-serif;
+    font-size: 44px;
+    font-weight: 900;
+    line-height: 1;
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 24px rgba(255, 255, 255, 0.25);
+    transition: color 0.25s;
+}
+
+/* Суффикс «сек» рядом с крупными цифрами (00:14 сек) */
+.auction-timer-suffix {
+    font-size: 14px;
+    font-weight: 800;
+    color: rgba(255, 255, 255, 0.45);
+    margin-left: 6px;
+    letter-spacing: 1px;
+}
+
+/* <=5 секунд: ярко-красный + пульсация (класс .danger вешает tickAuctionClock) */
+.auction-timer.danger .auction-timer-value {
+    color: #ff2d55;
+    text-shadow: 0 0 28px rgba(255, 45, 85, 0.8);
+    animation: aucTimerPulse 0.5s ease-in-out infinite;
+}
+@keyframes aucTimerPulse {
+    0%, 100% { transform: scale(1);    opacity: 1; }
+    50%      { transform: scale(1.12); opacity: 0.75; }
+}
+
+/* --- Цены и лидер ------------------------------------------------------------- */
+.auction-price-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.auction-price-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.5);
+}
+
+.auction-current-price {
+    font-family: Syncopate, sans-serif;
+    font-size: 26px;
+    font-weight: 900;
+    color: #ffd45e;
+    text-shadow: 0 0 18px rgba(255, 212, 94, 0.45);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Числа «подпрыгивают» при чужой ставке (класс price-jump из main.js) */
+.auction-current-price.price-jump { animation: aucPriceJump 0.45s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes aucPriceJump {
+    0%   { transform: scale(1); }
+    40%  { transform: scale(1.25); color: #fff; }
+    100% { transform: scale(1); }
+}
+
+.auction-leader {
+    font-size: 13px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.55);
+    margin-bottom: 16px;
+    min-height: 18px;
+}
+.auction-leader.has-leader { color: #9fd8ff; text-shadow: 0 0 14px rgba(120, 190, 255, 0.35); }
+
+/* --- Крупная кнопка ставки ---------------------------------------------------- */
+.auction-bid-btn {
+    width: 100%;
+    padding: 17px 18px;
+    border: none;
+    border-radius: 18px;
+    font-family: Syncopate, sans-serif;
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 0.5px;
+    color: #1a1005;
+    background: linear-gradient(135deg, #ffd45e 0%, #ff9d2e 55%, #ff5e2e 100%);
+    background-size: 180% 180%;
+    box-shadow: 0 8px 26px rgba(255, 120, 40, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    animation: aucBtnGradient 3s ease-in-out infinite;
+    transition: transform 0.12s, box-shadow 0.2s, opacity 0.2s;
+}
+@keyframes aucBtnGradient {
+    0%, 100% { background-position: 0% 50%; }
+    50%      { background-position: 100% 50%; }
+}
+
+/* Бегущий блик по кнопке — «живая» ставка */
+.auction-bid-btn::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -60%;
+    width: 40%;
+    height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+    transform: skewX(-20deg);
+    animation: aucBtnShine 2.4s ease-in-out infinite;
+}
+@keyframes aucBtnShine {
+    0%   { left: -60%; }
+    55%  { left: 130%; }
+    100% { left: 130%; }
+}
+
+.auction-bid-btn:active { transform: scale(0.96); }
+.auction-bid-btn:disabled { opacity: 0.55; cursor: default; }
+
+/* Импульс «ставка отправлена» (класс bid-sent из placeAuctionBid) */
+.auction-bid-btn.bid-sent { animation: aucBidSent 0.45s ease; }
+@keyframes aucBidSent {
+    0%   { transform: scale(1); }
+    35%  { transform: scale(0.93); box-shadow: 0 0 40px rgba(255, 212, 94, 0.9); }
+    100% { transform: scale(1); }
+}
+
+.auction-hint {
+    margin-top: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.4);
+    text-align: center;
+    max-width: 340px;
+}
+
+    color: rgba(255, 255, 255, 0.55);
+    margin-bottom: 14px;
+}
+
+/* Крупный обратный отсчёт. .danger (<=5 сек) — ярко-красный + пульсация. */
+.auction-timer {
+    width: 100%;
+    margin: 4px 0 14px;
+    padding: 12px 0 10px;
+    border-radius: 18px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.auction-timer-label {
+    display: block;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: rgba(255, 255, 255, 0.45);
+    margin-bottom: 2px;
+}
+
+.auction-timer-value {
+    display: block;
+    font-family: Syncopate, sans-serif;
+    font-size: 42px;
+    font-weight: 900;
+    line-height: 1.1;
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 24px color-mix(in srgb, var(--auc-glow) 55%, transparent);
+    transition: color 0.2s;
+}
+
+.auction-timer.danger .auction-timer-value {
+    color: #ff2d55;
+    text-shadow: 0 0 26px rgba(255, 45, 85, 0.8);
+    animation: aucTimerPulse 0.5s ease-in-out infinite;
+}
+@keyframes aucTimerPulse {
+    0%, 100% { transform: scale(1);    opacity: 1; }
+    50%      { transform: scale(1.09); opacity: 0.85; }
+}
+
+.auction-timer.danger { border-color: rgba(255, 45, 85, 0.4); }
+
+.auction-timer-suffix {
+    font-family: Syncopate, sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.4);
+    margin-left: 6px;
+    vertical-align: 8px;
+}
+
+/* Подсказка правил под кнопкой */
+.auction-hint {
+    margin-top: 12px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.35);
+}
+
+/* Текущая цена + лидер */
+.auction-price-row {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.auction-price-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: rgba(255, 255, 255, 0.45);
+    text-transform: uppercase;
+}
+
+.auction-current-price {
+    font-family: Syncopate, sans-serif;
+    font-size: 26px;
+    font-weight: 900;
+    color: var(--auc-glow);
+    text-shadow: 0 0 18px color-mix(in srgb, var(--auc-glow) 50%, transparent);
+}
+
+/* Короткий «подскок» цифры при чужой ставке (main.js навешивает .price-jump) */
+.auction-current-price.price-jump { animation: aucPriceJump 0.45s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes aucPriceJump {
+    0%   { transform: scale(1); }
+    40%  { transform: scale(1.22); }
+    100% { transform: scale(1); }
+}
+
+.auction-leader {
+    font-size: 13px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.5);
+    margin: 2px 0 16px;
+}
+.auction-leader.has-leader { color: #ffd36b; text-shadow: 0 0 12px rgba(255, 211, 107, 0.35); }
+
+/* Крупная анимированная кнопка ставки (стиль как .spin-button рулетки) */
+.auction-bid-btn {
+    width: 100%;
+    padding: 18px 20px;
+    border: none;
+    border-radius: 18px;
+    font-family: Syncopate, sans-serif;
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 0.5px;
+    color: #0b0b12;
+    cursor: pointer;
+    background: linear-gradient(135deg, #ff8a3c 0%, #ff2d55 100%);
+    box-shadow: 0 10px 28px rgba(255, 45, 85, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    transition: transform 0.15s cubic-bezier(0.2, 1.4, 0.4, 1), box-shadow 0.2s, opacity 0.2s;
+    animation: aucBtnBreath 2.2s ease-in-out infinite;
+}
+
+.auction-bid-btn:active { transform: scale(0.96); }
+.auction-bid-btn:disabled { opacity: 0.55; animation: none; cursor: default; }
+
+/* Импульс «отклика» сразу после нажатия (main.js навешивает .bid-sent) */
+.auction-bid-btn.bid-sent { animation: aucBidPop 0.45s cubic-bezier(0.2, 1.7, 0.4, 1); }
+@keyframes aucBidPop {
+    0%   { transform: scale(1); }
+    35%  { transform: scale(1.07); box-shadow: 0 0 46px rgba(255, 45, 85, 0.75); }
+    100% { transform: scale(1); }
+}
+
+@keyframes aucBtnBreath {
+    0%, 100% { box-shadow: 0 10px 28px rgba(255, 45, 85, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+    50%      { box-shadow: 0 10px 38px rgba(255, 45, 85, 0.6),  inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+}
+
