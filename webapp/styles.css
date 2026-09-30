@@ -3657,3 +3657,293 @@ button:active,
     text-align: center;
     max-width: 340px;
 }
+
+/* ==========================================================================
+   🎁 ПОДАРОЧНЫЕ КОРОБКИ (Mines 5x5)
+   Экран повторяет «стеклянный» язык проекта: тёмные панели со свечением,
+   кнопка старта — фиолетовая (действие), кнопка «ЗАБРАТЬ» — крупная зелёная
+   (класс .mines-cashout, вешает main.js). Ячейки — 3D-flip карточки:
+   .flipped переворачивает .mines-cell-inner на 180° (backface-visibility),
+   .revealed-gift подсвечивает подарок зелёным, .revealed-mine — красным.
+   .mines-grid.mines-lost красит всё поле в тёмно-красный (мина найдена).
+   ========================================================================== */
+
+#page-mines .page-title-block { margin-top: 20px; }
+
+.mines-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    padding: 0 14px 30px;
+}
+
+/* --- Верхняя панель: ставка + количество мин ------------------------------ */
+.mines-controls {
+    width: 100%;
+    max-width: 420px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border-radius: 22px;
+    background: linear-gradient(160deg, rgba(30, 30, 46, 0.85), rgba(16, 16, 28, 0.95));
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.mines-row { display: flex; align-items: center; gap: 8px; }
+
+.mines-label {
+    min-width: 62px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.mines-bet-input {
+    flex: 1;
+    min-width: 0;
+    padding: 11px 10px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(0, 0, 0, 0.35);
+    color: #fff;
+    font-family: Syncopate, sans-serif;
+    font-size: 15px;
+    font-weight: 900;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    transition: border-color 0.25s;
+}
+.mines-bet-input:focus { border-color: rgba(168, 85, 247, 0.65); }
+.mines-bet-input:disabled { opacity: 0.45; }
+
+.mines-quick-btn {
+    padding: 10px 11px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.75);
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: transform 0.12s, background 0.2s;
+}
+.mines-quick-btn:active { transform: scale(0.94); background: rgba(255, 255, 255, 0.12); }
+.mines-quick-btn:disabled { opacity: 0.45; cursor: default; }
+
+.mines-mines-btn {
+    flex: 1;
+    padding: 10px 0;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.7);
+    font-family: Syncopate, sans-serif;
+    font-size: 13px;
+    font-weight: 900;
+    cursor: pointer;
+    transition: border-color 0.2s, background 0.2s, color 0.2s, box-shadow 0.2s;
+}
+.mines-mines-btn.active {
+    border-color: rgba(168, 85, 247, 0.7);
+    background: rgba(168, 85, 247, 0.18);
+    color: #fff;
+    box-shadow: 0 0 18px rgba(168, 85, 247, 0.35);
+}
+.mines-mines-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* --- Множитель и выигрыш ------------------------------------------------- */
+.mines-stats { display: flex; gap: 10px; width: 100%; max-width: 420px; }
+
+.mines-stat {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 10px 12px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mines-stat-label {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.4);
+}
+
+.mines-stat-value {
+    font-family: Syncopate, sans-serif;
+    font-size: 16px;
+    font-weight: 900;
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+}
+
+#mines-multiplier { color: #c084fc; text-shadow: 0 0 16px rgba(168, 85, 247, 0.4); }
+#mines-win { color: #ffd45e; text-shadow: 0 0 16px rgba(255, 212, 94, 0.4); }
+
+/* --- Игровое поле 5x5 ---------------------------------------------------- */
+.mines-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 420px;
+    padding: 10px;
+    border-radius: 24px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    transition: background 0.35s, border-color 0.35s, box-shadow 0.35s;
+}
+
+/* Мина найдена: всё поле — тёмно-красное (класс навешивает minesRevealCell) */
+.mines-grid.mines-lost {
+    background: linear-gradient(160deg, rgba(96, 10, 20, 0.88), rgba(28, 4, 8, 0.96));
+    border-color: rgba(248, 113, 113, 0.45);
+    box-shadow: inset 0 0 40px rgba(220, 38, 38, 0.35);
+}
+
+.mines-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    padding: 0;
+    border: none;
+    background: none;
+    perspective: 620px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+.mines-cell:disabled { cursor: default; }
+
+.mines-cell-inner {
+    position: absolute;
+    inset: 0;
+    display: block;
+    transform-style: preserve-3d;
+    transition: transform 0.45s cubic-bezier(0.2, 0.85, 0.25, 1);
+    border-radius: 14px;
+}
+
+/* Переворот «лицом вниз -> лицом вверх» */
+.mines-cell.flipped .mines-cell-inner { transform: rotateY(180deg); }
+/* Восстановление игры / старт нового раунда — без анимации переворота */
+.mines-cell.mines-no-anim .mines-cell-inner,
+.mines-grid.mines-instant .mines-cell-inner { transition: none; }
+
+.mines-face {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 14px;
+    font-size: clamp(16px, 5vw, 24px);
+    line-height: 1;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+}
+
+/* Закрытая коробка */
+.mines-face-front {
+    background: linear-gradient(155deg, rgba(63, 63, 92, 0.95), rgba(24, 24, 38, 0.98));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 14px rgba(0, 0, 0, 0.45);
+    transition: transform 0.12s;
+}
+.mines-cell:active .mines-face-front { transform: translateY(1px) scale(0.97); }
+.mines-box-mark { opacity: 0.28; }
+
+/* Открытая ячейка (подарок / мина) */
+.mines-face-back {
+    transform: rotateY(180deg);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mines-cell.revealed-gift .mines-face-back {
+    background: radial-gradient(circle at 50% 40%, rgba(74, 222, 128, 0.35), rgba(18, 58, 38, 0.92));
+    border-color: rgba(74, 222, 128, 0.75);
+    box-shadow: 0 0 18px rgba(74, 222, 128, 0.45);
+}
+
+.mines-cell.revealed-mine .mines-face-back {
+    background: radial-gradient(circle at 50% 40%, rgba(248, 113, 113, 0.4), rgba(70, 10, 14, 0.95));
+    border-color: rgba(248, 113, 113, 0.8);
+    box-shadow: 0 0 18px rgba(248, 113, 113, 0.5);
+}
+
+.mines-cell.revealed-gift { animation: minesCellPop 0.32s ease; }
+.mines-cell.revealed-mine { animation: minesCellShake 0.38s ease; }
+
+@keyframes minesCellPop {
+    0%   { transform: scale(1); }
+    45%  { transform: scale(1.09); }
+    100% { transform: scale(1); }
+}
+@keyframes minesCellShake {
+    0%, 100% { transform: translateX(0); }
+    25%      { transform: translateX(-3px); }
+    75%      { transform: translateX(3px); }
+}
+
+/* --- Главная кнопка: НАЧАТЬ ИГРУ / ЗАБРАТЬ X STARS ------------------------ */
+.mines-action-btn {
+    width: 100%;
+    max-width: 420px;
+    padding: 17px 18px;
+    border: none;
+    border-radius: 18px;
+    font-family: Syncopate, sans-serif;
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    color: #f2e9ff;
+    background: linear-gradient(135deg, #a855f7 0%, #7c3aed 60%, #4c1d95 100%);
+    box-shadow: 0 8px 26px rgba(124, 58, 237, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    transition: transform 0.12s, box-shadow 0.25s, background 0.3s;
+}
+.mines-action-btn:active { transform: scale(0.97); }
+
+/* «ЗАБРАТЬ [X] STARS» — крупная ЗЕЛЁНАЯ кнопка с пульсацией */
+.mines-action-btn.mines-cashout {
+    color: #04180c;
+    background: linear-gradient(135deg, #4ade80 0%, #22c55e 55%, #15803d 100%);
+    animation: minesCashoutPulse 1.8s ease-in-out infinite;
+}
+@keyframes minesCashoutPulse {
+    0%, 100% { box-shadow: 0 10px 28px rgba(34, 197, 94, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+    50%      { box-shadow: 0 10px 44px rgba(34, 197, 94, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+}
+
+.mines-action-btn:disabled { opacity: 0.5; cursor: default; animation: none; }
+
+.mines-hint {
+    max-width: 340px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.4);
+    text-align: center;
+    min-height: 15px;
+}
+
+/* Подсветка карточки «Подарочные коробки» на главной */
+.mines-menu-card .menu-card-icon { filter: drop-shadow(0 0 10px rgba(168, 85, 247, 0.55)); }
+
+/* Мобильная адаптация: меньше гэпы на узких экранах */
+@media (max-width: 380px) {
+    .mines-screen { padding: 0 10px 26px; gap: 12px; }
+    .mines-grid { gap: 6px; padding: 8px; }
+    .mines-label { min-width: 54px; font-size: 9px; }
+    .mines-action-btn { font-size: 13px; padding: 15px 12px; }
+}

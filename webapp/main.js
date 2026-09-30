@@ -3628,3 +3628,422 @@ if (document.readyState === 'loading') {
     initAuction();
 }
 
+// ==========================================================
+// 🎁 ПОДАРОЧНЫЕ КОРОБКИ (Mines 5x5)
+// Источник правды — бэкенд (main.py):
+//   GET  /api/mines/state   — активная игра (восстановление после перезагрузки);
+//   POST /api/mines/start   — ставка + новая секретная сетка 5x5;
+//   POST /api/mines/step    — открыть коробку { game_id, cell_index };
+//   POST /api/mines/cashout — забрать выигрыш (ставка * current_multiplier).
+// Клиент НЕ решает, где мина: сетка генерируется и живёт на сервере, поэтому
+// подмена ответа в DevTools не даёт знания о поле.
+// ==========================================================
+
+const MINES_CELLS = 25;             // поле 5x5
+const MINES_COUNTS = [3, 5, 10];    // допустимые количества мин
+
+let minesCells = [];                // DOM-ссылки на 25 ячеек
+let minesGridBuilt = false;         // сетка строится один раз
+let minesActiveGame = null;         // активная игра (JSON сервера) или null
+let minesRevealedCells = new Set(); // открытые индексы (быстрые проверки/анимация)
+let minesSelectedMines = 3;         // выбранное число мин (3 / 5 / 10)
+let minesBusy = false;              // защита от двойных тапов
+
+// Множитель в UI: «1.12x» — сервер отдаёт уже округлённое значение.
+function formatMinesMultiplier(value) {
+    const multiplier = Number(value);
+    return (isFinite(multiplier) && multiplier > 0 ? multiplier : 1).toFixed(2) + 'x';
+}
+
+// Целые Stars в UI (никаких «112.000000001»).
+function formatMinesStars(value) {
+    const amount = Number(value);
+    return (isFinite(amount) ? Math.max(0, Math.round(amount)) : 0) + ' ⭐';
+}
+
+// Мощный «error»-отклик для мины (notificationOccurred('error')).
+function minesHapticError() {
+    if (typeof streakHaptic === 'function') {
+        streakHaptic('error');
+        return;
+    }
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
+    } catch (e) { /* HapticFeedback недоступен */ }
+}
+
+function setMinesHint(text) {
+    const hint = document.getElementById('mines-hint');
+    if (hint) hint.innerText = text;
+}
+
+// Баланс из ответа сервера — мгновенно, без ре-запроса /api/user.
+function applyMinesBalance(balance) {
+    if (typeof balance !== 'number' || !isFinite(balance)) return;
+    currentStars = normalizeStars(balance);
+    localStorage.setItem('onyx_stars', String(currentStars));
+    if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+}
+
+// Строим 25 коробок один раз: каждая — 3D-flip карточка (закрытая/открытая).
+function buildMinesGrid() {
+    const grid = document.getElementById('mines-grid');
+    if (!grid || minesGridBuilt) return;
+    grid.innerHTML = '';
+    minesCells = [];
+    for (let index = 0; index < MINES_CELLS; index++) {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'mines-cell';
+        cell.dataset.index = String(index);
+        cell.setAttribute('aria-label', 'Коробка ' + (index + 1));
+        cell.innerHTML =
+            '<span class="mines-cell-inner">' +
+                '<span class="mines-face mines-face-front"><span class="mines-box-mark">🎁</span></span>' +
+                '<span class="mines-face mines-face-back"></span>' +
+            '</span>';
+        cell.addEventListener('click', function () { minesRevealCell(index); });
+        grid.appendChild(cell);
+        minesCells.push(cell);
+    }
+    minesGridBuilt = true;
+}
+
+// Переворот коробки: instant=true — без анимации (восстановление игры).
+function flipMinesCell(index, kind, emoji, instant) {
+    const cell = minesCells[index];
+    if (!cell) return;
+    const back = cell.querySelector('.mines-face-back');
+    if (back) back.textContent = emoji || '';
+    cell.classList.remove('revealed-gift', 'revealed-mine');
+    cell.classList.add(kind === 'mine' ? 'revealed-mine' : 'revealed-gift');
+    if (instant) {
+        cell.classList.add('mines-no-anim');
+        cell.classList.add('flipped');
+        setTimeout(function () { cell.classList.remove('mines-no-anim'); }, 60);
+    } else {
+        cell.classList.add('flipped');
+    }
+}
+
+// Сброс поля к «все коробки закрыты» (перед новым раундом / при загрузке).
+function resetMinesBoard(instant) {
+    const grid = document.getElementById('mines-grid');
+    if (grid) {
+        grid.classList.remove('mines-lost');
+        if (instant) {
+            grid.classList.add('mines-instant');
+            setTimeout(function () { grid.classList.remove('mines-instant'); }, 60);
+        }
+    }
+    minesRevealedCells = new Set();
+    minesCells.forEach(function (cell) {
+        cell.classList.remove('flipped', 'revealed-gift', 'revealed-mine');
+        const back = cell.querySelector('.mines-face-back');
+        if (back) back.textContent = '';
+    });
+}
+
+// После проигрыша показываем ВСЕ остальные мины (по full_grid с сервера).
+function showMinesFullGrid(fullGrid) {
+    if (!Array.isArray(fullGrid)) return;
+    fullGrid.forEach(function (value, index) {
+        if (minesRevealedCells.has(index)) return;   // найденные подарки не трогаем
+        if (Number(value) === 1) {
+            flipMinesCell(index, 'mine', '💥');
+        } else {
+            flipMinesCell(index, 'gift', '⭐');
+        }
+    });
+}
+
+// Множитель + сумма выигрыша; если игра активна — сумма дублируется на кнопке.
+function updateMinesStats(multiplier, winAmount) {
+    const multEl = document.getElementById('mines-multiplier');
+    const winEl = document.getElementById('mines-win');
+    if (multEl) multEl.innerText = formatMinesMultiplier(multiplier);
+    if (winEl) winEl.innerText = formatMinesStars(winAmount);
+    const actionBtn = document.getElementById('mines-action-btn');
+    if (actionBtn && actionBtn.classList.contains('mines-cashout')) {
+        actionBtn.innerText = 'ЗАБРАТЬ ' + Math.max(0, Math.round(Number(winAmount) || 0)) + ' STARS';
+    }
+}
+
+// Главная кнопка: 'idle' — НАЧАТЬ ИГРУ (фиолетовая), 'active' — ЗАБРАТЬ (зелёная).
+function setMinesActionState(state, winAmount) {
+    const btn = document.getElementById('mines-action-btn');
+    if (!btn) return;
+    if (state === 'active') {
+        btn.classList.add('mines-cashout');
+        btn.classList.remove('mines-start');
+        btn.disabled = false;
+        btn.innerText = 'ЗАБРАТЬ ' + Math.max(0, Math.round(Number(winAmount) || 0)) + ' STARS';
+    } else {
+        btn.classList.remove('mines-cashout');
+        btn.classList.add('mines-start');
+        btn.disabled = false;
+        btn.innerText = 'НАЧАТЬ ИГРУ';
+    }
+}
+
+// Во время активной игры ставку и количество мин менять нельзя.
+function setMinesControlsDisabled(disabled) {
+    const input = document.getElementById('mines-bet-input');
+    if (input) input.disabled = !!disabled;
+    MINES_COUNTS.forEach(function (option) {
+        const btn = document.getElementById('mines-btn-' + option);
+        if (btn) btn.disabled = !!disabled;
+    });
+}
+
+// Подсветка выбранного количества мин (3 / 5 / 10).
+function highlightMinesCount(value) {
+    MINES_COUNTS.forEach(function (option) {
+        const btn = document.getElementById('mines-btn-' + option);
+        if (btn) btn.classList.toggle('active', option === Number(value));
+    });
+}
+
+// Выбор количества мин — только ДО старта раунда.
+function selectMinesCount(count) {
+    const value = parseInt(count, 10);
+    if (MINES_COUNTS.indexOf(value) === -1) return;
+    if (minesActiveGame && minesActiveGame.status === 'active') return;
+    triggerHaptic('light');
+    minesSelectedMines = value;
+    highlightMinesCount(value);
+}
+
+// Быстрая ставка: кнопки 10 / 50 / 100 проставляют значение в поле.
+function minesSetBet(amount) {
+    const input = document.getElementById('mines-bet-input');
+    if (!input || input.disabled) return;
+    triggerHaptic('light');
+    input.value = String(Math.max(1, parseInt(amount, 10) || 1));
+}
+
+// Главная кнопка: игра активна -> «ЗАБРАТЬ», иначе -> «НАЧАТЬ ИГРУ».
+function onMinesActionClick() {
+    if (minesBusy) return;
+    if (minesActiveGame && minesActiveGame.status === 'active') {
+        cashoutMines();
+    } else {
+        startMinesGame();
+    }
+}
+
+// Старт раунда: POST /api/mines/start (ставка списывается на сервере).
+async function startMinesGame() {
+    const input = document.getElementById('mines-bet-input');
+    const bet = parseInt(input && input.value, 10);
+    if (!isFinite(bet) || bet < 1) {
+        if (typeof showStreakToast === 'function') showStreakToast('Введите ставку (от 1 ⭐)');
+        return;
+    }
+
+    // Кнопка старта — средний тактильный отклик (как «Крутить» / «Поставить»).
+    triggerHaptic('medium');
+    minesBusy = true;
+    const btn = document.getElementById('mines-action-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const data = await apiFetch('/api/mines/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ bet_amount: bet, mines_count: minesSelectedMines }),
+        });
+        if (!data || !data.game_id) return;
+
+        minesActiveGame = data;
+        minesSelectedMines = Number(data.mines_count) || minesSelectedMines;
+        highlightMinesCount(minesSelectedMines);
+        resetMinesBoard(true);
+        // resumed: открываем уже найденные коробки без анимации.
+        (data.revealed || []).forEach(function (index) {
+            flipMinesCell(index, 'gift', '⭐', true);
+            minesRevealedCells.add(index);
+        });
+        applyMinesBalance(data.balance);
+        updateMinesStats(data.current_multiplier, data.win_amount);
+        setMinesActionState('active', data.win_amount);
+        setMinesControlsDisabled(true);
+        setMinesHint('Открывай коробки — множитель растёт. Попадёшь на мину — ставка сгорает.');
+        if (data.resumed && typeof showStreakToast === 'function') {
+            showStreakToast('Продолжаем незавершённую игру 🎁');
+        }
+    } catch (e) {
+        // 400 (недостаточно Stars / некорректная ставка) — серверный текст.
+        if (typeof showStreakToast === 'function') {
+            showStreakToast((e && e.message) ? e.message : 'Не удалось начать игру');
+        }
+        loadMinesState();
+    } finally {
+        minesBusy = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
+// Восстановление активной игры (перезагрузка Mini App, вход на экран).
+async function loadMinesState() {
+    try {
+        const data = await apiFetch('/api/mines/state', { method: 'GET' });
+        if (!data) return;
+        if (data.active && data.game_id) {
+            minesActiveGame = data;
+            minesSelectedMines = Number(data.mines_count) || minesSelectedMines;
+            highlightMinesCount(minesSelectedMines);
+            resetMinesBoard(true);
+            (data.revealed || []).forEach(function (index) {
+                flipMinesCell(index, 'gift', '⭐', true);
+                minesRevealedCells.add(index);
+            });
+            applyMinesBalance(data.balance);
+            updateMinesStats(data.current_multiplier, data.win_amount);
+            setMinesActionState('active', data.win_amount);
+            setMinesControlsDisabled(true);
+        } else {
+            minesActiveGame = null;
+            setMinesActionState('idle');
+            setMinesControlsDisabled(false);
+            applyMinesBalance(data.balance);
+        }
+    } catch (e) {
+        console.warn('[MINES] state недоступен:', e);
+    }
+}
+
+// Открытие коробки: POST /api/mines/step (где мина — решает только сервер).
+async function minesRevealCell(index) {
+    if (minesBusy) return;
+    if (!minesActiveGame || minesActiveGame.status !== 'active') return;
+    if (minesRevealedCells.has(index)) return;   // уже открыта
+
+    minesBusy = true;
+    try {
+        const data = await apiFetch('/api/mines/step', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ game_id: minesActiveGame.game_id, cell_index: index }),
+        });
+        if (!data) return;
+
+        if (data.is_mine) {
+            // МИНА: мощный Haptic (error), тёмно-красное поле, все мины раскрыты.
+            minesHapticError();
+            flipMinesCell(index, 'mine', '💥');
+            showMinesFullGrid(data.full_grid);
+            const grid = document.getElementById('mines-grid');
+            if (grid) grid.classList.add('mines-lost');
+            minesActiveGame = null;
+            updateMinesStats(0, 0);
+            setMinesActionState('idle');
+            setMinesControlsDisabled(false);
+            setMinesHint('💥 Мина! Ставка сгорела — попробуй ещё раз.');
+            if (typeof showStreakToast === 'function') showStreakToast('💥 Мина! Ставка сгорела.');
+            return;
+        }
+
+        // ПОДАРОК: лёгкий Haptic, зелёная подсветка, рост множителя и выигрыша.
+        triggerHaptic('light');
+        flipMinesCell(index, 'gift', '⭐');
+        minesRevealedCells.add(index);
+        applyMinesBalance(data.balance);
+
+        if (data.status === 'won') {
+            // Открыты ВСЕ коробки — сервер сам выплатил максимум (auto_cashout).
+            handleMinesWin(data, true);
+            return;
+        }
+
+        minesActiveGame = Object.assign({}, minesActiveGame, {
+            status: 'active',
+            current_multiplier: data.current_multiplier,
+            win_amount: data.win_amount,
+            revealed: data.revealed || [],
+        });
+        updateMinesStats(data.current_multiplier, data.win_amount);
+        setMinesActionState('active', data.win_amount);
+    } catch (e) {
+        // 400 (ячейка уже открыта / игра завершена) — серверный текст + ресинк.
+        if (typeof showStreakToast === 'function') {
+            showStreakToast((e && e.message) ? e.message : 'Не удалось открыть коробку');
+        }
+        loadMinesState();
+    } finally {
+        minesBusy = false;
+    }
+}
+
+// Победа (cashout или полный очист поля): Haptic success, тост, сброс кнопки.
+function handleMinesWin(data, revealMines) {
+    if (!data) return;
+    triggerHaptic('success');
+    applyMinesBalance(data.new_balance != null ? data.new_balance : data.balance);
+    updateMinesStats(data.current_multiplier, data.win_amount);
+    if (revealMines) {
+        // Игра завершена — показываем, где стояли мины (секрет уже раскрыт).
+        (data.full_grid || []).forEach(function (value, index) {
+            if (Number(value) === 1 && !minesRevealedCells.has(index)) {
+                flipMinesCell(index, 'mine', '💥');
+            }
+        });
+    }
+    minesActiveGame = null;
+    setMinesControlsDisabled(false);
+    setMinesActionState('idle');
+    const won = Math.max(0, Math.round(Number(data.win_amount) || 0));
+    setMinesHint('🎉 Выигрыш ' + won + ' ⭐ зачислен на баланс!');
+    if (typeof showStreakToast === 'function') {
+        showStreakToast('🎉 Выигрыш ' + won + ' ⭐ зачислен!');
+    }
+}
+
+// Забрать выигрыш: POST /api/mines/cashout (ставка * current_multiplier).
+async function cashoutMines() {
+    if (!minesActiveGame || minesBusy) return;
+    triggerHaptic('medium');
+    minesBusy = true;
+    const btn = document.getElementById('mines-action-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const data = await apiFetch('/api/mines/cashout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ game_id: minesActiveGame.game_id }),
+        });
+        handleMinesWin(data, true);
+    } catch (e) {
+        if (typeof showStreakToast === 'function') {
+            showStreakToast((e && e.message) ? e.message : 'Не удалось забрать выигрыш');
+        }
+        loadMinesState();
+    } finally {
+        minesBusy = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
+// Старт режима: строим поле и восстанавливаем активную игру с сервера.
+function initMines() {
+    buildMinesGrid();
+    resetMinesBoard(true);
+    setMinesActionState('idle');
+    highlightMinesCount(minesSelectedMines);
+    loadMinesState();
+}
+
+// --- Экспорт в window (inline-обработчики onclick из index.html) ---
+window.onMinesActionClick = onMinesActionClick;
+window.selectMinesCount = selectMinesCount;
+window.minesSetBet = minesSetBet;
+window.minesRevealCell = minesRevealCell;
+window.loadMinesState = loadMinesState;
+window.initMines = initMines;
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initMines);
+} else {
+    initMines();
+}
+

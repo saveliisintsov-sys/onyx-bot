@@ -1,13 +1,27 @@
 # -*- coding: utf-8 -*-
 import asyncio
+import datetime
 import hashlib
+import json
 import logging
 import os
+import random
+import threading
 import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from aiogram import Bot, Dispatcher
@@ -23,8 +37,10 @@ from game_logic import (
     SpinLimitError,
     StreakAlreadyClaimedError,
     build_referral_link,
+    charge_stars_detailed,
     claim_daily_streak,
     claim_referral_milestone,
+    credit_stars,
     get_bot_username,
     get_referral_stats,
     get_streak_state,
@@ -38,8 +54,10 @@ from game_logic import (
     transfer_inventory_item,
     update_daily_streak,
 )
-# Импортируем модель пользователя и функцию чтения записи юзера
-from database import SessionLocal, User, get_db, init_db
+# Импортируем модель пользователя и функцию чтения записи юзера, а также Base и
+# engine — в них регистрируется модель игры «Подарочные Коробки» (MinesGame,
+# объявлена ниже в этом же файле: отдельные .py-модули по ТЗ не создаём).
+from database import Base, SessionLocal, User, engine, get_db, init_db
 # Зависимость авторизации: валидирует X-Telegram-Init-Data и отдаёт user_id
 # (+ расширенный контекст с проверенным start_param для реферальных эндпоинтов)
 from security import AuthContext, get_auth_context, get_current_user
@@ -618,6 +636,580 @@ async def buy_stars(req: BuyStarsRequest, current_user_id: int = Depends(get_cur
             "message": "Ошибка при взаимодействии с Telegram API. Попробуйте позже.",
         }
     return {"status": "success", "invoice_link": invoice_link}
+
+
+# ---------------------------------------------------------------------------
+# 4e. ИГРОВОЙ РЕЖИМ «ПОДАРОЧНЫЕ КОРОБКИ» (Mines 5x5)
+# ---------------------------------------------------------------------------
+# Вся логика режима живёт В ЭТОМ ФАЙЛЕ (по ТЗ отдельные .py-модули не создаём).
+#
+# Правила:
+#   • ставка списывается из ЕДИНОГО баланса (bonus_stars -> balance);
+#   • сервер генерирует СЕКРЕТНУЮ сетку 25 ячеек: 0 = подарок, 1 = мина
+#     (клиент сетку не знает и получить её не может, пока игра активна);
+#   • каждая открытая коробка-подарок поднимает множитель по ФОРМУЛЕ РИСКА:
+#     множитель = HOUSE_EDGE / P(k), где P(k) — вероятность открыть k подарков
+#     подряд: prod_{i=0}^{k-1} (25 - mines - i) / (25 - i);
+#   • мина мгновенно завершает игру (status='lost') и раскрывает всю сетку;
+#   • /cashout фиксирует выигрыш: bet_amount * current_multiplier (Stars, ЦЕЛЫЕ).
+#
+# Состояние хранится в БД (таблица mines_games), поэтому перезапуск процесса
+# или переоткрытие Mini App не теряет ставку игрока: активную игру можно
+# продолжить (GET /api/mines/state / ответ start с флагом resumed).
+MINES_GRID_SIZE = 25           # поле 5x5
+MINES_ALLOWED_COUNTS = (3, 5, 10)
+MINES_DEFAULT_COUNT = 3
+MINES_MIN_BET = 1              # минимальная ставка в Stars
+MINES_MAX_BET = 100000         # защита от опечаток и абьюза
+MINES_HOUSE_EDGE = 0.99        # «отдача» игры (1% в пользу проекта)
+
+
+class MinesGame(Base):
+    """Игра «Подарочные Коробки» (Mines 5x5).
+
+    grid / revealed хранятся JSON-строками: список 25 значений (0 = подарок,
+    1 = мина) и список индексов открытых ячеек. Секретная сетка НИКОГДА не
+    отдаётся клиенту, пока игра активна (только после lost/won — для анимации
+    раскрытия поля).
+    """
+
+    __tablename__ = 'mines_games'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(BigInteger, ForeignKey('users.id'), index=True, nullable=False)
+    bet_amount = Column(Integer, nullable=False, default=0)          # ставка в Stars
+    mines_count = Column(Integer, nullable=False, default=MINES_DEFAULT_COUNT)
+    grid = Column(Text, nullable=False, default='')                  # JSON: 25 значений 0/1
+    revealed = Column(Text, nullable=False, default='[]')            # JSON: открытые индексы
+    status = Column(String, nullable=False, default='active', index=True)  # active|won|lost
+    current_multiplier = Column(Float, nullable=False, default=1.0)
+    created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
+
+
+# Таблицу создаём сразу при импорте main.py: database.init_db() знает только о
+# моделях, объявленных ДО её вызова, а MinesGame объявлена здесь (Base общий,
+# поэтому create_all в startup-init_db тоже видит эту таблицу). Операция
+# идемпотентна и безопасна для SQLite/PostgreSQL.
+try:
+    Base.metadata.create_all(bind=engine, tables=[MinesGame.__table__])
+except Exception as _mines_migration_error:  # noqa: BLE001 — не роняем импорт
+    print(f"[MINES DB MIGRATION ERROR] {_mines_migration_error}")
+
+
+class MinesError(Exception):
+    """Бизнес-ошибка режима «Коробки» (400 игроку с понятным текстом)."""
+
+    def __init__(self, message: str, reason: str = 'error'):
+        super().__init__(message)
+        self.message = message
+        self.reason = reason
+
+
+# Сериализует старт/шаг/кэшаут ВНУТРИ ПРОЦЕССА: двойной тап по коробке не
+# откроет её дважды, а два параллельных start не создадут две активные игры
+# (та же схема, что в auction.py).
+_mines_lock = threading.Lock()
+
+
+class MinesStartRequest(BaseModel):
+    """POST /api/mines/start — ставка и количество мин."""
+    bet_amount: int
+    mines_count: int = MINES_DEFAULT_COUNT
+    model_config = ConfigDict(extra="ignore")
+
+
+class MinesStepRequest(BaseModel):
+    """POST /api/mines/step — открыть коробку по индексу 0..24.
+
+    game_id необязателен: если клиент потерял его (перезагрузка Mini App),
+    сервер возьмёт активную игру игрока.
+    """
+    game_id: int | None = None
+    cell_index: int
+    model_config = ConfigDict(extra="ignore")
+
+
+class MinesCashoutRequest(BaseModel):
+    """POST /api/mines/cashout — забрать текущий выигрыш."""
+    game_id: int | None = None
+    model_config = ConfigDict(extra="ignore")
+
+
+def _mines_log(message: str):
+    """Логирование, устойчивое к кодировке консоли (Windows/cp1252).
+
+    print() с эмодзи может бросить UnicodeEncodeError внутри транзакции, из-за
+    чего уже закоммиченная игра вернула бы ошибку. См. game_logic._log.
+    """
+    try:
+        print(message)
+    except Exception:  # noqa: BLE001
+        try:
+            print(str(message).encode('ascii', 'replace').decode('ascii'))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _mines_multiplier(mines_count: int, safe_picks: int) -> float:
+    """Множитель ставки после safe_picks успешно открытых коробок.
+
+    Честный множитель = HOUSE_EDGE / P(k), где P(k) — вероятность открыть k
+    подарков подряд на поле 5x5 с mines_count минами.
+
+    Примеры (3 мины): 1 коробка -> 1.12x, 3 -> 1.48x, 5 -> 2.0x.
+    Примеры (5 мин):  1 коробка -> 1.24x, 2 -> 1.56x, 3 -> 2.0x.
+    Полностью очищенное поле (22 подарка) платит максимум — x2277.
+    """
+    picks = int(safe_picks)
+    if picks <= 0:
+        return 1.0
+    mines = int(mines_count)
+    probability = 1.0
+    for i in range(picks):
+        probability *= (MINES_GRID_SIZE - mines - i) / (MINES_GRID_SIZE - i)
+    if probability <= 0:
+        return 1.0
+    return round(MINES_HOUSE_EDGE / probability, 2)
+
+
+def _mines_win_amount(bet_amount, multiplier) -> int:
+    """Выигрыш в ЦЕЛЫХ Stars: ставка * множитель (округление до целого).
+
+    Одна и та же формула используется и в /step (предпросмотр суммы), и в
+    /cashout (фактическое начисление), поэтому «на кнопке» и «на балансе»
+    всегда одно число.
+    """
+    return int(round(float(bet_amount or 0) * float(multiplier or 1.0)))
+
+
+def _mines_grid_cells(mines_count: int) -> list:
+    """Секретная сетка 25 ячеек: mines_count мин (1), остальные — подарки (0)."""
+    cells = [0] * MINES_GRID_SIZE
+    for index in random.sample(range(MINES_GRID_SIZE), int(mines_count)):
+        cells[index] = 1
+    return cells
+
+
+def _mines_load_json(raw, fallback):
+    """Безопасно разбирает JSON-список из БД (битые данные -> fallback)."""
+    try:
+        value = json.loads(raw) if raw else fallback
+    except Exception:  # noqa: BLE001 — повреждённое значение не должно ронять API
+        return list(fallback)
+    return value if isinstance(value, list) else list(fallback)
+
+
+def _mines_active_game(db, user_id: int):
+    """Активная игра игрока (или None). История хранится, поэтому берём последнюю."""
+    return (
+        db.query(MinesGame)
+        .filter_by(user_id=user_id, status='active')
+        .order_by(MinesGame.id.desc())
+        .first()
+    )
+
+
+def _mines_get_game(db, user_id: int, game_id):
+    """Игра СТРОГО текущего игрока (чужой game_id -> ошибка, 400).
+
+    game_id=None -> активная игра игрока (клиент мог её не прислать).
+    require_active: завершённые игры открывать для ставок нельзя.
+    """
+    query = db.query(MinesGame).filter_by(user_id=user_id)
+    if game_id:
+        game = query.filter_by(id=int(game_id)).first()
+    else:
+        game = query.filter_by(status='active').order_by(MinesGame.id.desc()).first()
+    if game is None:
+        raise MinesError('Игра не найдена — начните новую', 'not_found')
+    return game
+
+
+def _mines_state(game: 'MinesGame', balance=None, extra=None) -> dict:
+    """JSON-состояние игры для фронтенда (без секретной сетки).
+
+    Отдаём: game_id, ставку, число мин, открытые индексы, текущий и следующий
+    множитель, текущий выигрыш и (опционально) актуальный баланс игрока.
+    """
+    revealed = sorted(int(i) for i in _mines_load_json(game.revealed, []))
+    safe_total = max(0, MINES_GRID_SIZE - int(game.mines_count or 0))
+    multiplier = float(game.current_multiplier or 1.0)
+    opened = len(revealed)
+    payload = {
+        'game_id': game.id,
+        'game_status': game.status,
+        'active': game.status == 'active',
+        'bet_amount': int(game.bet_amount or 0),
+        'mines_count': int(game.mines_count or 0),
+        'revealed': revealed,
+        'opened': opened,
+        'safe_total': safe_total,
+        'current_multiplier': multiplier,
+        'next_multiplier': (
+            _mines_multiplier(game.mines_count, opened + 1)
+            if opened < safe_total else multiplier
+        ),
+        'win_amount': _mines_win_amount(game.bet_amount, multiplier),
+    }
+    if balance is not None:
+        payload['balance'] = int(balance)
+        payload['new_balance'] = int(balance)
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+def mines_start(user_id: int, bet_amount: int, mines_count: int = MINES_DEFAULT_COUNT) -> dict:
+    """Старт игры: списание ставки + генерация секретной сетки 5x5.
+
+    Возвращает { game_id, current_multiplier: 1.0, revealed: [], ... }.
+    Если у игрока УЖЕ есть активная игра — она возвращается как есть
+    (resumed=True), ставка повторно НЕ списывается: нельзя случайно
+    «сжечь» звёзды двойным тапом или перезагрузкой Mini App.
+    """
+    try:
+        bet = int(bet_amount)
+    except (TypeError, ValueError):
+        raise MinesError('Некорректная ставка', 'invalid_bet')
+    if bet < MINES_MIN_BET or bet > MINES_MAX_BET:
+        raise MinesError(
+            f'Ставка должна быть от {MINES_MIN_BET} до {MINES_MAX_BET} Stars',
+            'invalid_bet',
+        )
+
+    try:
+        mines = int(mines_count)
+    except (TypeError, ValueError):
+        mines = MINES_DEFAULT_COUNT
+    if mines not in MINES_ALLOWED_COUNTS:
+        raise MinesError('Количество мин: 3, 5 или 10', 'invalid_mines')
+
+    with _mines_lock:
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=user_id).with_for_update().first()
+            if user is None:
+                raise MinesError('Игрок не найден — откройте приложение заново', 'no_user')
+
+            active = _mines_active_game(db, user_id)
+            if active is not None:
+                return _mines_state(
+                    active, balance=get_total_stars(user), extra={'resumed': True}
+                )
+
+            charged = charge_stars_detailed(user, bet)
+            if not charged['ok']:
+                db.rollback()
+                raise MinesError('Недостаточно звёзд для ставки', 'insufficient_funds')
+
+            game = MinesGame(
+                user_id=user_id,
+                bet_amount=bet,
+                mines_count=mines,
+                grid=json.dumps(_mines_grid_cells(mines)),
+                revealed='[]',
+                status='active',
+                current_multiplier=1.0,
+            )
+            db.add(game)
+            db.commit()
+            db.refresh(game)
+            _mines_log(f'[MINES] user={user_id} старт: ставка={bet} Stars, '
+                       f'мин={mines}, game=#{game.id}')
+            return _mines_state(
+                game, balance=get_total_stars(user), extra={'resumed': False}
+            )
+        except MinesError:
+            db.rollback()
+            raise
+        except Exception as e:
+            db.rollback()
+            print(f'[MINES START ERROR] {e}')
+            raise
+        finally:
+            db.close()
+
+
+def mines_step(user_id: int, game_id, cell_index: int) -> dict:
+    """Открывает коробку cell_index (0..24).
+
+    • МИНА  -> status='lost', выигрыш 0, раскрываем всю сетку (full_grid);
+    • ПОДАРОК -> множитель растёт по формуле риска, возвращаем current/next
+      множители и текущий выигрыш (win_amount). Если открыты ВСЕ подарки —
+      игра автоматически завершается победой с выплатой максимума.
+    """
+    try:
+        cell = int(cell_index)
+    except (TypeError, ValueError):
+        raise MinesError('Некорректная ячейка', 'invalid_cell')
+    if cell < 0 or cell >= MINES_GRID_SIZE:
+        raise MinesError('Некорректная ячейка', 'invalid_cell')
+
+    with _mines_lock:
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=user_id).first()
+            if user is None:
+                raise MinesError('Игрок не найден — откройте приложение заново', 'no_user')
+            game = _mines_get_game(db, user_id, game_id)
+            if game.status != 'active':
+                raise MinesError('Игра уже завершена — начните новую', 'finished')
+
+            grid = _mines_load_json(game.grid, [])
+            if len(grid) != MINES_GRID_SIZE:
+                raise MinesError('Игра повреждена — начните новую', 'broken_game')
+
+            revealed = sorted(int(i) for i in _mines_load_json(game.revealed, []))
+            if cell in revealed:
+                raise MinesError('Эта коробка уже открыта', 'already_open')
+
+            if int(grid[cell]) == 1:
+                # --- МИНА: игра проиграна, ставка сгорает -------------------
+                game.status = 'lost'
+                game.finished_at = datetime.datetime.utcnow()
+                db.commit()
+                balance = get_total_stars(user)
+                _mines_log(f'[MINES] user={user_id} game=#{game.id}: '
+                           f'мина в ячейке {cell} — проигрыш')
+                return {
+                    'success': False,
+                    'is_mine': True,
+                    'game_id': game.id,
+                    'status': 'lost',
+                    'cell_index': cell,
+                    'current_multiplier': float(game.current_multiplier or 1.0),
+                    'win_amount': 0,
+                    'bet_amount': int(game.bet_amount or 0),
+                    'revealed': revealed,
+                    'full_grid': [int(v) for v in grid],
+                    'balance': balance,
+                    'new_balance': balance,
+                }
+
+            # --- ПОДАРОК: множитель и выигрыш растут ------------------------
+            revealed.append(cell)
+            revealed.sort()
+            multiplier = _mines_multiplier(game.mines_count, len(revealed))
+            game.revealed = json.dumps(revealed)
+            game.current_multiplier = multiplier
+            win_amount = _mines_win_amount(game.bet_amount, multiplier)
+            safe_total = MINES_GRID_SIZE - int(game.mines_count or 0)
+
+            if len(revealed) >= safe_total:
+                # Поле очищено полностью — выплачиваем максимум без /cashout.
+                game.status = 'won'
+                game.finished_at = datetime.datetime.utcnow()
+                credit_stars(user, win_amount)
+                db.commit()
+                balance = get_total_stars(user)
+                _mines_log(f'[MINES] user={user_id} game=#{game.id}: поле очищено — '
+                           f'+{win_amount} Stars (x{multiplier})')
+                return {
+                    'success': True,
+                    'is_mine': False,
+                    'status': 'won',
+                    'auto_cashout': True,
+                    'game_id': game.id,
+                    'cell_index': cell,
+                    'revealed': revealed,
+                    'current_multiplier': multiplier,
+                    'next_multiplier': multiplier,
+                    'win_amount': win_amount,
+                    'win_amount_next': win_amount,
+                    'bet_amount': int(game.bet_amount or 0),
+                    'full_grid': [int(v) for v in grid],
+                    'balance': balance,
+                    'new_balance': balance,
+                }
+
+            db.commit()
+            next_multiplier = _mines_multiplier(game.mines_count, len(revealed) + 1)
+            return {
+                'success': True,
+                'is_mine': False,
+                'status': 'active',
+                'game_id': game.id,
+                'cell_index': cell,
+                'revealed': revealed,
+                'current_multiplier': multiplier,
+                'next_multiplier': next_multiplier,
+                'win_amount': win_amount,
+                'win_amount_next': _mines_win_amount(game.bet_amount, next_multiplier),
+                'bet_amount': int(game.bet_amount or 0),
+                'balance': get_total_stars(user),
+            }
+        except MinesError:
+            db.rollback()
+            raise
+        except Exception as e:
+            db.rollback()
+            print(f'[MINES STEP ERROR] {e}')
+            raise
+        finally:
+            db.close()
+
+
+def mines_cashout(user_id: int, game_id=None) -> dict:
+    """Завершает активную игру со статусом 'won' и начисляет выигрыш.
+
+    Выигрыш = bet_amount * current_multiplier (ЦЕЛЫЕ Stars, credit_stars).
+    Возвращает новый баланс игрока, победную сумму и раскрытую сетку (после
+    завершения игры секретная сетка уже не секрет — UI показывает, где были
+    мины).
+    """
+    with _mines_lock:
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=user_id).with_for_update().first()
+            if user is None:
+                raise MinesError('Игрок не найден — откройте приложение заново', 'no_user')
+
+            game = _mines_get_game(db, user_id, game_id)
+            if game.status != 'active':
+                raise MinesError('Игра уже завершена', 'finished')
+
+            revealed = sorted(int(i) for i in _mines_load_json(game.revealed, []))
+            multiplier = float(game.current_multiplier or 1.0)
+            win_amount = _mines_win_amount(game.bet_amount, multiplier)
+
+            credit_stars(user, win_amount)
+            game.status = 'won'
+            game.finished_at = datetime.datetime.utcnow()
+            db.commit()
+
+            balance = get_total_stars(user)
+            _mines_log(f'[MINES] user={user_id} game=#{game.id}: забрал '
+                       f'{win_amount} Stars (x{multiplier}), открыто {len(revealed)}')
+            return {
+                'status': 'success',
+                'success': True,
+                'game_id': game.id,
+                'game_status': 'won',
+                'bet_amount': int(game.bet_amount or 0),
+                'mines_count': int(game.mines_count or 0),
+                'current_multiplier': multiplier,
+                'win_amount': win_amount,
+                'revealed': revealed,
+                'full_grid': [int(v) for v in _mines_load_json(game.grid, [])],
+                'balance': balance,
+                'new_balance': balance,
+            }
+        except MinesError:
+            db.rollback()
+            raise
+        except Exception as e:
+            db.rollback()
+            print(f'[MINES CASHOUT ERROR] {e}')
+            raise
+        finally:
+            db.close()
+
+
+def mines_active_state(user_id: int) -> dict:
+    """Состояние активной игры игрока для восстановления UI.
+
+    Используется при открытии экрана «Коробки» (в т.ч. после перезагрузки
+    Mini App): если игра идёт — отдаём её состояние, иначе active=False.
+    """
+    with _mines_lock:
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter_by(id=user_id).first()
+            balance = get_total_stars(user)
+            game = _mines_active_game(db, user_id)
+            if game is None:
+                return {
+                    'status': 'success',
+                    'active': False,
+                    'game_id': None,
+                    'game_status': None,
+                    'revealed': [],
+                    'balance': balance,
+                    'new_balance': balance,
+                }
+            state = _mines_state(game, balance=balance, extra={'resumed': True})
+            state['status'] = 'success'
+            return state
+        finally:
+            db.close()
+
+
+# ---------------------------------------------------------------------------
+# 4f. ЭНДПОИНТЫ «ПОДАРОЧНЫЕ КОРОБКИ» (Mines)
+# ---------------------------------------------------------------------------
+# Схема двойных путей — как у остальных ручек проекта: /api/* для прода через
+# nginx (он срезает /api/ при проксировании) и «голый» путь для прямого
+# доступа к бэкенду (dev, docker network).
+# Все синхронные операции с БД уводим в поток (asyncio.to_thread), чтобы не
+# блокировать event loop (там же живёт polling Telegram-бота).
+
+
+@app.post("/api/mines/start")
+@app.post("/mines/start")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def mines_start_endpoint(req: MinesStartRequest,
+                               current_user_id: int = Depends(get_current_user)):
+    """Начать игру: списать ставку и сгенерировать секретную сетку 5x5.
+
+    Тело: { bet_amount: int, mines_count: 3|5|10 }.
+    Ответ: { game_id, current_multiplier: 1.0, revealed: [], balance, ... }.
+    """
+    try:
+        return await asyncio.to_thread(
+            mines_start, current_user_id, req.bet_amount, req.mines_count
+        )
+    except MinesError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[MINES START ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при старте игры")
+
+
+@app.post("/api/mines/step")
+@app.post("/mines/step")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def mines_step_endpoint(req: MinesStepRequest,
+                              current_user_id: int = Depends(get_current_user)):
+    """Открыть коробку: { game_id, cell_index: 0..24 }.
+
+    Мина -> { success: false, is_mine: true, full_grid: [...] } (статус lost).
+    Подарок -> { success: true, is_mine: false, current_multiplier,
+    next_multiplier, win_amount }.
+    """
+    try:
+        return await asyncio.to_thread(
+            mines_step, current_user_id, req.game_id, req.cell_index
+        )
+    except MinesError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[MINES STEP ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при открытии коробки")
+
+
+@app.post("/api/mines/cashout")
+@app.post("/mines/cashout")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def mines_cashout_endpoint(req: MinesCashoutRequest,
+                                 current_user_id: int = Depends(get_current_user)):
+    """Забрать выигрыш: игра завершается статусом 'won', на баланс идёт
+    bet_amount * current_multiplier (Stars). Ответ содержит new_balance."""
+    try:
+        return await asyncio.to_thread(mines_cashout, current_user_id, req.game_id)
+    except MinesError as e:
+        raise HTTPException(status_code=400, detail=e.message)
+    except Exception as e:
+        print(f"[MINES CASHOUT ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при заборе выигрыша")
+
+
+@app.get("/api/mines/state")
+@app.get("/mines/state")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
+async def mines_state_endpoint(current_user_id: int = Depends(get_current_user)):
+    """Активная игра игрока для восстановления UI (active=false, если игры нет)."""
+    try:
+        return await asyncio.to_thread(mines_active_state, current_user_id)
+    except Exception as e:
+        print(f"[MINES STATE ENDPOINT ERROR] {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера при чтении состояния")
 
 
 # --- BROADCAST / ПРОМО рассылка (админ-only) ---
