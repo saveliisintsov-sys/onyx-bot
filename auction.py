@@ -50,7 +50,7 @@ AUCTION_MIN_ITEM_VALUE = 80.0  # мин. витринная ценность л�
 RARITY_LEGENDARY_FROM = 130.0
 RARITY_EPIC_FROM = 100.0
 
-auction_router = APIRouter(tags=["auction"])
+auction_router = APIRouter(tags=["Auction"])
 
 # Сериализует ротацию лота и приём ставок в рамках процесса (см. docstring).
 _auction_lock = threading.Lock()
@@ -331,7 +331,8 @@ def place_bid(user_id: int, lot_id: int) -> dict:
 
             payload = _lot_payload(lot)
             payload['new_balance'] = get_total_stars(user)
-            payload['status'] = 'success'
+            # status в ответе = статус лота по ТЗ ('active'); успех ставки —
+            # сам факт HTTP 200 (ошибки — 400 с detail, см. эндпоинт).
             db.commit()
             print(f"[AUCTION] Ставка: user={user_id} лот=#{lot.id} "
                   f"-> {next_bid} Stars, таймер обновлён")
@@ -359,9 +360,8 @@ class BidRequest(BaseModel):
 async def auction_current(current_user_id: int = Depends(get_current_user)):
     """Активный лот + время + следующая ставка (с ленивой ротацией таймера)."""
     try:
-        payload = await asyncio.to_thread(get_or_create_active_lot)
-        payload['status'] = 'success'
-        return payload
+        # status в JSON = статус лота по ТЗ ("active"/"finished").
+        return await asyncio.to_thread(get_or_create_active_lot)
     except Exception as e:
         print(f"[AUCTION API ERROR] /auction/current: {e}")
         raise HTTPException(status_code=500, detail="Ошибка сервера в аукционе")
