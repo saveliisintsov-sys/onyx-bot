@@ -188,16 +188,13 @@
                             <div class="menu-card-icon">🤝</div>
                         </div>
 
-                        <!-- Crash Card -->
-                        <div class="onyx-card onyx-breathe">
-                            <div class="onyx-outer">
-                                <div class="onyx-inner"></div>
+                        <!-- CRYPTO ROCKET (Crash) — мультиплеерный азартный режим -->
+                        <div class="menu-card streak-card rocket-menu-card" onclick="navigateTo('rocket')">
+                            <div class="menu-card-info">
+                                <h3>CRYPTO ROCKET</h3>
+                                <p id="rocket-card-sub">Мультиплеер: успей забрать до взрыва</p>
                             </div>
-                            <div class="onyx-card-content">
-                                <h3 class="onyx-card-title">Coming Soon...</h3>
-                                <div style="font-size: 11px; color: rgba(255, 255, 255, 0.5); font-weight: 300; margin-top: 4px;">Новые функции уже в разработке и появятся в следующих обновлениях.</div>
-                            </div>
-                            <img src="onyx_mascot.png?v=1.0.5" class="onyx-3d-asset" alt="Onyx">
+                            <div class="menu-card-icon">🚀</div>
                         </div>
                     </div>
                 </div>
@@ -458,6 +455,65 @@
                 </div>
             </div>
 
+            <!-- 🚀 CRYPTO ROCKET (Crash) — мультиплеерный азартный режим -->
+            <div id="page-rocket" class="app-page page-view">
+                <div class="page-title-block"><h2>CRYPTO ROCKET</h2></div>
+                <div class="rocket-screen" id="rocket-screen">
+                    <!-- Плашки истории: зелёные >2.0x, красные <1.5x, золотые >10x -->
+                    <div class="rocket-history" id="rocket-history"></div>
+
+                    <!-- Сцена: Canvas-полёт + счётчик икса + вспышки -->
+                    <div class="rocket-stage" id="rocket-stage">
+                        <canvas id="rocket-canvas" class="rocket-canvas"></canvas>
+                        <div class="rocket-stage-glow"></div>
+                        <div class="rocket-crash-flash" id="rocket-crash-flash"></div>
+                        <div class="rocket-overlay">
+                            <div class="rocket-status" id="rocket-status">ОЖИДАНИЕ СТАРТА</div>
+                            <div class="rocket-multiplier" id="rocket-multiplier">1.00x</div>
+                            <div class="rocket-timer" id="rocket-timer">5.0</div>
+                        </div>
+                        <div class="rocket-coins" id="rocket-coins"></div>
+                    </div>
+
+                    <!-- Управление: ставка + пресеты + переключатель авто-кэшаута -->
+                    <div class="rocket-controls">
+                        <div class="rocket-row">
+                            <label class="rocket-label" for="rocket-bet-input">Ставка</label>
+                            <input id="rocket-bet-input" class="rocket-bet-input" type="number" inputmode="numeric"
+                                   min="1" step="1" value="50" autocomplete="off">
+                            <button class="rocket-preset" type="button" onclick="rocketSetBet(50)">50</button>
+                            <button class="rocket-preset" type="button" onclick="rocketSetBet(100)">100</button>
+                            <button class="rocket-preset" type="button" onclick="rocketSetBet(500)">500</button>
+                            <button class="rocket-preset rocket-preset-max" type="button" onclick="rocketSetBet(-1)">MAX</button>
+                        </div>
+                        <div class="rocket-row rocket-auto-row">
+                            <label class="rocket-label" for="rocket-auto-input">Авто-кэш</label>
+                            <button class="rocket-toggle" id="rocket-auto-toggle" type="button" role="switch"
+                                    aria-checked="false" onclick="rocketToggleAuto()">
+                                <span class="rocket-toggle-knob"></span>
+                            </button>
+                            <input id="rocket-auto-input" class="rocket-auto-input" type="number" inputmode="decimal"
+                                   min="1.01" max="1000" step="0.05" value="2.00" autocomplete="off">
+                            <span class="rocket-auto-suffix">x</span>
+                        </div>
+                    </div>
+
+                    <!-- Гигантская кнопка: «СДЕЛАТЬ СТАВКУ» / «ЗАБРАТЬ X STARS» -->
+                    <button class="rocket-action rocket-action-bet" id="rocket-action-btn" type="button"
+                            onclick="rocketAction()">СДЕЛАТЬ СТАВКУ</button>
+                    <div class="rocket-hint" id="rocket-hint">Сделай ставку до старта — и забери выигрыш до взрыва ракеты.</div>
+
+                    <!-- Live-таблица всех игроков текущего раунда -->
+                    <div class="rocket-bets-panel">
+                        <div class="rocket-bets-head">
+                            <span>СТАВКИ РАУНДА</span>
+                            <span class="rocket-bets-count" id="rocket-bets-count">0 игроков</span>
+                        </div>
+                        <div class="rocket-bets" id="rocket-bets"></div>
+                    </div>
+                </div>
+            </div>
+
             <div id="page-profile" class="app-page page-view">
                 <div class="page-title-block"><h2>ПРОФИЛЬ</h2></div>
                 <div id="profile-container" class="profile-details premium-card page-profile-card">
@@ -562,6 +618,10 @@
                 <button class="nav-item" id="nav-item-mines" onclick="navigateTo('mines')">
                     <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="13" rx="2"></rect><path d="M3 12h18"></path><path d="M12 8v13"></path><path d="M12 8C9.5 8 7.5 6.8 7.5 5S9 2.5 12 8z"></path><path d="M12 8c2.5 0 4.5-1.2 4.5-3S15 2.5 12 8z"></path></svg>
                     <span class="nav-text">Коробки</span>
+                </button>
+                <button class="nav-item" id="nav-item-rocket" onclick="navigateTo('rocket')">
+                    <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"></path><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path></svg>
+                    <span class="nav-text">Краш</span>
                 </button>
                 <button class="nav-item" id="nav-item-auction" onclick="navigateTo('auction')">
                     <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m14 13-7.75 7.75a2.12 2.12 0 0 1-3-3L11 10"></path><path d="m6 18 4-4"></path><path d="m14.5 9.5 5-5"></path><path d="m18.5 13.5-9-9 2-2 9 9z"></path><path d="M2 22h9"></path></svg>
