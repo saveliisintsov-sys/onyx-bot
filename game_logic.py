@@ -191,8 +191,24 @@ BANK_MARGIN_FACTOR = 1.20
 # Нижняя и верхняя граница случайных Star-наград.
 FREE_SPIN_MIN_STARS = 1    # Бесплатная рулетка: ТОЛЬКО 1..5 звёзд.
 FREE_SPIN_MAX_STARS = 5
-PAID_SPIN_STARS_MIN = 10.0  # Утешительный приз платной рулетки, когда банк мал.
-PAID_SPIN_STARS_MAX = 70.0
+
+# --- МАТЕМАТИКА ПЛАТНОЙ РУЛЕТКИ (жёсткая, RTP <= 0.65 по ТЗ) ---------------
+# Цена прокрута SPIN_COST = 150 Stars. Ставка выигрыша больше не произвольная:
+# верхняя граница ВЫВЕДЕНА из целевого RTP, а не задана «на глаз».
+#   ROULETTE_TARGET_EV = 0.65 — максимум, который рулетка возвращает игроку в
+#   среднем на один платный прокрут (house edge >= 35%).
+#   При равномерной выплате в [MIN, MAX] среднее = (MIN + MAX) / 2, поэтому
+#   MAX = 2 * EV * COST - MIN  ->  среднее ровно 0.65 * 150 = 97.5 Stars.
+ROULETTE_TARGET_EV = 0.65
+PAID_SPIN_STARS_MIN = 5.0   # утешительный приз, когда скрытый банк мал
+PAID_SPIN_STARS_MAX = ROULETTE_TARGET_EV * 2 * SPIN_COST - PAID_SPIN_STARS_MIN
+
+# Инвариант: реальное среднее выплаты не должно превышать цель. Проверяется на
+# импорте — ошибка в константах должна ломать старт, а не тихо «съедать» RTP.
+ROULETTE_MAX_EV = (PAID_SPIN_STARS_MIN + PAID_SPIN_STARS_MAX) / 2 / SPIN_COST
+if ROULETTE_MAX_EV > ROULETTE_TARGET_EV + 1e-9:
+    raise RuntimeError(
+        f'RTP рулетки {ROULETTE_MAX_EV:.3f} выше целевого {ROULETTE_TARGET_EV}')
 
 
 # ===========================================================================

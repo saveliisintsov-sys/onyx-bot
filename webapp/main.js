@@ -3557,7 +3557,9 @@ function showMinesFullGrid(fullGrid) {
 }
 
 // Множитель + сумма выигрыша; если игра активна — сумма дублируется на кнопке.
-function updateMinesStats(multiplier, winAmount) {
+// maxWin — ПОТОЛОК выплаты раунда (см. mines_roll_tier на бэенде): реальный
+// максимум может быть ниже множителя, поэтому показываем его честно.
+function updateMinesStats(multiplier, winAmount, maxWin) {
     const multEl = document.getElementById('mines-multiplier');
     const winEl = document.getElementById('mines-win');
     if (multEl) multEl.innerText = formatMinesMultiplier(multiplier);
@@ -3565,6 +3567,12 @@ function updateMinesStats(multiplier, winAmount) {
     const actionBtn = document.getElementById('mines-action-btn');
     if (actionBtn && actionBtn.classList.contains('mines-cashout')) {
         actionBtn.innerText = 'ЗАБРАТЬ ' + Math.max(0, Math.round(Number(winAmount) || 0)) + ' STARS';
+    }
+    // Подсказка подсказывает реальную «крышку» раунда, а не только множитель.
+    const cap = Number(maxWin);
+    if (isFinite(cap) && cap > 0) {
+        setMinesHint('Максимум этого раунда: ' + formatMinesStars(cap)
+            + ' ⭐. Больше не выиграть.');
     }
 }
 
@@ -3669,7 +3677,7 @@ async function startMinesGame() {
         });
         setMinesCellsInteractive(true);
         applyMinesBalance(data.new_balance != null ? data.new_balance : data.balance);
-        updateMinesStats(data.current_multiplier, data.win_amount);
+        updateMinesStats(data.current_multiplier, data.win_amount, data.max_win);
         setMinesActionState('active', data.win_amount, minesRevealedCells.size > 0);
         setMinesControlsDisabled(true);
         setMinesHint('Открывай коробки — множитель растёт. Попадёшь на мину — ставка сгорает.');
@@ -3704,7 +3712,7 @@ async function loadMinesState() {
             });
             setMinesCellsInteractive(true);
             applyMinesBalance(data.new_balance != null ? data.new_balance : data.balance);
-            updateMinesStats(data.current_multiplier, data.win_amount);
+            updateMinesStats(data.current_multiplier, data.win_amount, data.max_win);
             setMinesActionState('active', data.win_amount, minesRevealedCells.size > 0);
             setMinesControlsDisabled(true);
         } else {
@@ -3771,7 +3779,7 @@ async function minesRevealCell(index) {
             win_amount: data.win_amount,
             revealed_cells: data.revealed_cells || [],
         });
-        updateMinesStats(data.current_multiplier, data.win_amount);
+        updateMinesStats(data.current_multiplier, data.win_amount, data.max_win);
         setMinesActionState('active', data.win_amount, true);
     } catch (e) {
         // 400 (ячейка уже открыта / игра завершена) — серверный текст + ресинк.
@@ -3789,7 +3797,7 @@ function handleMinesWin(data, revealMines) {
     if (!data) return;
     triggerHaptic('success');
     applyMinesBalance(data.new_balance != null ? data.new_balance : data.balance);
-    updateMinesStats(data.current_multiplier, data.win_amount);
+    updateMinesStats(data.current_multiplier, data.win_amount, data.max_win);
     if (revealMines) {
         // Игра завершена — показываем, где стояли мины (секрет уже раскрыт).
         (data.full_grid || []).forEach(function (value, index) {
@@ -3871,7 +3879,7 @@ if (document.readyState === 'loading') {
 
 const RK_HISTORY_CHIPS = 10;      // сколько иксов в ленте истории
 const RK_TIME_WINDOW = 9;         // окно графика по времени полёта, сек
-const RK_Y_MAX = 50;              // верхняя граница оси икса (log-шкала)
+const RK_Y_MAX = 3.5;              // верхняя граница оси икса (потолок краша)
 const RK_FEED_MS = 2600;          // сколько «висит» плашка кэшаута на Canvas
 const RK_COINS = 22;              // монет в салюте при заборе
 const RK_BET_KEY = 'onyx_rk_bet';
@@ -4309,7 +4317,8 @@ function rkAutoValue() {
     if (!isFinite(value)) return null;
     // Округляем ВВЕРХ (ceil), как на сервере: round() уводил бы 2.005 в 2.00,
     // и игрок получил бы авто-забор ниже заказанного.
-    return Math.min(1000, Math.max(1.01, Math.ceil(value * 100) / 100));
+    // Потолок 3.50 — сервер всё равно не выдаст краш выше (ROCKET_MAX_CRASH).
+    return Math.min(3.5, Math.max(1.01, Math.ceil(value * 100) / 100));
 }
 
 /**
@@ -4594,7 +4603,7 @@ function rkDrawGrid(ctx, geo) {
     ctx.lineWidth = 1;
     ctx.font = '9px Inter, sans-serif';
     ctx.textAlign = 'left';
-    [2, 3, 5, 10, 25].forEach(mark => {
+    [1.1, 1.25, 1.5, 2, 2.5, 3].forEach(mark => {
         const y = Math.round(geo.y(mark)) + 0.5;
         ctx.beginPath();
         ctx.moveTo(geo.padX, y);

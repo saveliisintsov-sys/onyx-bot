@@ -511,13 +511,17 @@ body {
     position: relative;
     flex: 1;
     height: 68px;
+    min-width: 0;
     background: rgba(255, 255, 255, 0.05);
     backdrop-filter: blur(2px);
     -webkit-backdrop-filter: blur(2px);
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 34px;
     display: flex;
-    padding: 0 6px;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 4px;                 /* равномерный зазор между пунктами */
+    padding: 0 8px;
     box-shadow: 0 10px 20px rgba(0,0,0,0.5);
 }
 
@@ -540,22 +544,47 @@ body {
 }
 
 .nav-item {
-    transform: translateZ(0); 
-    flex: 1; 
-    background: transparent; 
-    border: none; 
-    display: flex; 
-    flex-direction: column; 
-    align-items: center; 
+    transform: translateZ(0);
+    /* Каждый пункт занимает РОВНО одну долю бара: flex:1 1 0 + min-width:0
+       не дают длинной подписи («ЗАДАНИЯ») распирать соседей и липнуть к ним. */
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 2px;
+    background: transparent;
+    border: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     justify-content: center;
-    gap: 4px; 
-    cursor: pointer; 
+    gap: 5px;
+    cursor: pointer;
     color: rgba(255, 255, 255, 0.4);
-    z-index: 2; 
-    transition: color 0.3s, transform 0.2s; 
+    z-index: 2;
+    transition: color 0.3s, transform 0.2s;
 }
-.nav-svg { width: 24px; height: 24px; transition: stroke 0.3s; stroke: rgba(255, 255, 255, 0.4); }
-.nav-text { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.3px; color: inherit; }
+.nav-svg {
+    width: 22px;
+    height: 22px;
+    flex: 0 0 auto;
+    transition: stroke 0.3s;
+    stroke: rgba(255, 255, 255, 0.4);
+}
+/* Подпись: nowrap + ellipsis не дают тексту вылезти за свою колонку и
+   «слипнуться» с соседней подписью в одну строку. */
+.nav-text {
+    flex: 0 0 auto;
+    max-width: 100%;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1.1;
+    text-align: center;
+    text-transform: uppercase;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: inherit;
+}
 
 .nav-item.active { color: rgba(255, 255, 255, 0.9); }
 .nav-item.active .nav-svg { stroke: rgba(255, 255, 255, 0.9); }

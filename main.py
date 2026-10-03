@@ -661,6 +661,41 @@ MINES_MAX_BET = 100000         # защита от опечаток и абью�
 MINES_HOUSE_EDGE = 0.95        # преимущество платформы (матожидание < 1)
 MINES_FINISHED_TTL = 3600      # через сколько секунд чистим завершённые игры
 
+# --- ТИРЫ ВЫПЛАТЫ «КОРОБОК» (жёсткая математика слива, по ТЗ) -------------
+# Тир разыгрывается ОДИН раз на раунд и задаёт ПОТОЛОК выплаты: игрок не может
+# выиграть больше cap-от-ставки, сколько бы коробок ни открыл. Веса в сумме 1.0:
+#   75.0% — выплата 10..25% ставки (жёсткий минус);
+#   20.0% — выплата 30..50% (средний минус);
+#    4.9% — выплата 90..100% (окупаемость);
+#    0.1% — потолка нет: реальный множитель, потолок x2.
+MINES_TIER_BREAKDOWN = (
+    (0.750, 0.10, 0.25, '10-25% ставки'),
+    (0.200, 0.30, 0.50, '30-50% ставки'),
+    (0.049, 0.90, 1.00, '90-100% ставки (окупаемость)'),
+    (0.001, 2.00, 2.00, 'без потолка, максимум x2'),
+)
+
+
+def mines_roll_tier() -> dict:
+    """Розыгрывает тир выплаты для ОДНОГО раунда «Коробок».
+
+    Возвращает { name, cap, lo, hi }: cap — жёсткий потолок выплаты в долях
+    ставки (None = потолок не ограничен), lo/hi — диапазон тира для логов.
+    """
+    roll = random.random()
+    acc = 0.0
+    for chance, lo, hi, name in MINES_TIER_BREAKDOWN:
+        acc += chance
+        if roll < acc:
+            # Верхний тир (0.1%) — без потолка: там игрок реально может забрать
+            # полный множитель, но и не выше x2 даже на очищенном поле.
+            cap = 2.00 if chance == 0.001 else random.uniform(lo, hi)
+            return {'name': name, 'cap': round(cap, 4),
+                    'lo': lo, 'hi': hi, 'chance': chance}
+    # Замыкающий случай (float-разрыв после суммы вероятностей) — верхний тир.
+    return {'name': MINES_TIER_BREAKDOWN[-1][3], 'cap': 2.00,
+            'lo': 2.00, 'hi': 2.00, 'chance': MINES_TIER_BREAKDOWN[-1][0]}
+
 
 class MinesGameState(BaseModel):
     """Состояние одного раунда «Подарочных Коробок» (Mines 5x5).
@@ -677,6 +712,10 @@ class MinesGameState(BaseModel):
     revealed_cells: list[int] = []
     status: str = 'active'                # active | won | lost
     current_multiplier: float = 1.0
+    # Тир выплаты раунда (см. mines_roll_tier): жёсткий потолок выигрыша.
+    # None -> потолок не ограничен (верхний 0.1%-тир).
+    payout_cap: float | None = None
+    tier_name: str = ''
     created_at: datetime.datetime | None = None
     finished_at: datetime.datetime | None = None
 
@@ -759,10 +798,29 @@ def _mines_multiplier(mines_count: int, safe_picks: int) -> float:
     return round(value * MINES_HOUSE_EDGE, 2)
 
 
-def _mines_win_amount(bet_amount, multiplier) -> int:
+def _mines_game_tier(game) -> dict:
+    """Тир выплаты раунда в виде словаря для _mines_win_amount."""
+    return {'cap': getattr(game, 'payout_cap', None)}
+
+
+def _mines_win_amount(bet_amount, multiplier, tier=None) -> int:
     """Выигрыш в ЦЕЛЫХ Stars: int(bet_amount * множитель) — дробная часть
-    отбрасывается (валюта в проекте целочисленная)."""
-    return int(float(bet_amount or 0) * float(multiplier or 1.0))
+    отбрасывается (валюта в проекте целочисленная).
+
+    ДОПОЛНИТЕЛЬНО применяется ПОТОЛОК ВЫПЛАТЫ тира раунда: при 75% игр
+    максимум ограничен 10-25% ставки, при 20% — 30-50%, при 4.9% — 90-100%,
+    и лишь в 0.1% раундов потолок снят (выигрыш x2). Тир разыгрывается ОДИН
+    раз на весь раунд (mines_start) и хранится в MinesGameState, поэтому
+    сколько бы коробок игрок ни открыл, забрать выше потолка невозможно.
+
+    tier=None -> потолок не применяется (совместимость с доп. вызовами).
+    """
+    bet = float(bet_amount or 0)
+    amount = bet * float(multiplier or 1.0)
+    cap = (tier or {}).get('cap')
+    if cap is not None:
+        amount = min(amount, bet * cap)
+    return int(amount)
 
 
 def _mines_generate_grid(mines_count: int) -> list[int]:
@@ -839,7 +897,12 @@ def _mines_payload(game: MinesGameState, balance=None, **extra) -> dict:
             _mines_multiplier(game.mines_count, opened + 1)
             if opened < safe_total else float(game.current_multiplier)
         ),
-        'win_amount': _mines_win_amount(game.bet_amount, game.current_multiplier),
+        'win_amount': _mines_win_amount(game.bet_amount, game.current_multiplier,
+                                      _mines_game_tier(game)),
+        # Потолок раунда отдаём в UI явно: игрок видит реальный максимум выигрыша.
+        'payout_cap': getattr(game, 'payout_cap', None),
+        'max_win': _mines_win_amount(game.bet_amount, 10 ** 6,
+                                     _mines_game_tier(game)),
     }
     if balance is not None:
         payload['balance'] = int(balance)
@@ -906,6 +969,11 @@ def mines_start(user_id: int, bet_amount: int,
                 raise MinesError('Недостаточно звёзд для ставки', 'insufficient_funds')
             db.commit()
 
+            # Тир выплаты разыгрывается ОДИН раз на раунд и держит потолок
+            # выигрыша: сколько бы коробок игрок ни открыл, выше потолка
+            # (обычно 10-25% ставки) он не заберёт ничего.
+            tier = mines_roll_tier()
+
             game = MinesGameState(
                 game_id=uuid.uuid4().hex,
                 user_id=int(user_id),
@@ -915,11 +983,14 @@ def mines_start(user_id: int, bet_amount: int,
                 revealed_cells=[],
                 status='active',
                 current_multiplier=1.0,
+                payout_cap=tier['cap'],
+                tier_name=tier['name'],
                 created_at=datetime.datetime.utcnow(),
             )
             active_mines_games[game.game_id] = game
             _mines_log(f'[MINES] user={user_id} старт: ставка={bet} Stars, '
-                       f'мин={mines}, game={game.game_id}')
+                       f'мин={mines}, тир="{tier["name"]}" (потолок '
+                       f'x{tier["cap"]}), game={game.game_id}')
             return _mines_payload(
                 game, balance=get_total_stars(user), resumed=False
             )
@@ -989,7 +1060,8 @@ def mines_step(user_id: int, game_id, cell_index: int) -> dict:
             game.revealed_cells = sorted(list(game.revealed_cells) + [cell])
             opened = len(game.revealed_cells)
             game.current_multiplier = _mines_multiplier(game.mines_count, opened)
-            win_amount = _mines_win_amount(game.bet_amount, game.current_multiplier)
+            win_amount = _mines_win_amount(game.bet_amount, game.current_multiplier,
+                                       _mines_game_tier(game))
             safe_total = MINES_GRID_SIZE - int(game.mines_count)
 
             if opened >= safe_total:
@@ -1063,7 +1135,8 @@ def mines_cashout(user_id: int, game_id=None) -> dict:
             if user is None:
                 raise MinesError('Игрок не найден — откройте приложение заново', 'no_user')
 
-            win_amount = _mines_win_amount(game.bet_amount, game.current_multiplier)
+            win_amount = _mines_win_amount(game.bet_amount, game.current_multiplier,
+                                       _mines_game_tier(game))
 
             credit_stars(user, win_amount)
             game.status = 'won'
@@ -1217,15 +1290,18 @@ async def mines_state_endpoint(current_user_id: int = Depends(get_current_user))
 #   crashed (3 c)  — ракета упала (RUG PULL), икс уходит в историю
 #                    последних 10 заходов, ставки не успевших сгорают.
 #
-# МАТЕМАТИКА СТАВКИ (по ТЗ режима):
-#   • 4% раундов — мгновенный краш на 1.00x (игрок не успевает ничего);
-#   • иначе crash_point = round(max(1.01, (100 / U) * 0.96), 2), U ~ U(1, 100).
-#     Так как crash = 96 / U, то P(crash >= x) = (96/x - 1) / 99, а выплата
-#     игроку, забирающего на пороге x, равна x * P(crash >= x) = (96 - x) / 99.
-#     То есть RTP плавно убывает с ростом порога: ~0.95 у 2.00x, ~0.87 у
-#     10.00x, и в среднем игра остаётся в пользу платформы. Верхний край
-#     распределения срезан ROCKET_MAX_CRASH, иначе единичные хвосты (десятки
-#     иксов) растягивали бы раунд на десятки секунд.
+# МАТЕМАТИКА СТАВКИ (жёсткая, по ТЗ «максимальный слив»):
+#   Крашпоинт разыгрывается по ЧЕТЫРЁМ фиксированным весам:
+#     • 25.0% — INSTANT CRASH на 1.00x/1.01x (игрок не успевает ничего);
+#     • 70.0% — равномерно на [1.02x .. 1.40x]  (основная масса раундов);
+#     •  4.9% — равномерно на [1.41x .. 2.00x];
+#     •  0.1% — равномерно на [2.01x .. 3.50x]  (потолок ROCKET_MAX_CRASH).
+#   Игрок, ставящий авто-забор на 1.01x, выигрывает в 75% раундов и получает
+#   1.01x — это ЛУЧШИЙ возможный заход, его мат. ожидание ~0.765 от ставки
+#   (house edge ~23.5%). Любой порог выше 1.40x срезается до P = 5%, а выше
+#   2.00x — до 0.1%, то есть на практике RTP обваливается до ~7% и ~0.2%.
+#   Значения весов вынесены в константы ROCKET_TIER_* — перенастроить
+#   преимущество платформы можно правкой одного места.
 #
 # ЖИВОЙ ПОТОК (SSE):
 #   rocket_loop раз в 50 мс обновляет комнату и ОДИН раз собирает кадр,
@@ -1239,10 +1315,17 @@ ROCKET_GROWTH_PER_SECOND = 0.18     # multiplier(t) = exp(0.18 * t)
 ROCKET_MIN_BET = 1                  # минимальная ставка в Stars
 ROCKET_MAX_BET = 100000             # защита от опечаток и абьюза
 ROCKET_MIN_AUTO_CASHOUT = 1.01      # границы авто-кэшаута
-ROCKET_MAX_AUTO_CASHOUT = 1000.0
-ROCKET_INSTANT_CRASH_CHANCE = 0.04  # 4% раундов падают на 1.00x
-ROCKET_MIN_CRASH = 1.01             # нижняя граница крашпоинта
-ROCKET_MAX_CRASH = 50.0             # потолок крашпоинта (обрезка хвоста)
+ROCKET_MAX_AUTO_CASHOUT = 3.50      # выше потолка краша забрать всё равно нельзя
+# --- ВЕСА ТИРОВ КРАШПОИНТА (в сумме 1.0) -----------------------------------
+ROCKET_INSTANT_CRASH_CHANCE = 0.25  # INSTANT CRASH: 25% раундов на 1.00x/1.01x
+ROCKET_TIER_LOW_CHANCE = 0.70       # 70% раундов падают на [1.02 .. 1.40]
+ROCKET_TIER_MID_CHANCE = 0.049      # 4.9% раундов падают на [1.41 .. 2.00]
+ROCKET_TIER_HIGH_CHANCE = 0.001     # 0.1% раундов падают на [2.01 .. 3.50]
+ROCKET_TIER_LOW_RANGE = (1.02, 1.40)
+ROCKET_TIER_MID_RANGE = (1.41, 2.00)
+ROCKET_TIER_HIGH_RANGE = (2.01, 3.50)
+ROCKET_MIN_CRASH = 1.00             # нижняя граница крашпоинта (instant crash)
+ROCKET_MAX_CRASH = 3.50             # потолок крашпоинта
 ROCKET_MAX_FLIGHT_SECONDS = 60.0    # страховка от переполнения exp() в полёте
 ROCKET_HISTORY_SIZE = 10            # сколько последних иксов храним
 ROCKET_MAX_BETS = 200               # потолок игроков в раунде (память/БД)
@@ -1350,13 +1433,31 @@ class RocketState:
 
     @staticmethod
     def roll_crash_point() -> float:
-        """Крашпоинт раунда: 4% — мгновенный краш 1.00x, иначе
-        round(max(1.01, (100 / random.uniform(1, 100)) * 0.96), 2)."""
-        if random.random() < ROCKET_INSTANT_CRASH_CHANCE:
-            return 1.0
-        raw = (100.0 / random.uniform(1.0, 100.0)) * 0.96
-        return float(min(max(round(max(ROCKET_MIN_CRASH, raw), 2), 1.0),
-                         ROCKET_MAX_CRASH))
+        """Крашпоинт раунда: четыре тира с ФИКСИРОВАННЫМИ весами.
+
+        25.0% — мгновенный краш 1.00x/1.01x (взрыв на старте);
+        70.0% — равномерно [1.02 .. 1.40];
+         4.9% — равномерно [1.41 .. 2.00];
+         0.1% — равномерно [2.01 .. 3.50].
+
+        Раунд НИКОГДА не выходит за [1.00 .. ROCKET_MAX_CRASH]: иначе клиент
+        рисовал бы график вхолостую, а авто-забор выше 3.50x стал бы недостижим.
+        """
+        roll = random.random()
+        if roll < ROCKET_INSTANT_CRASH_CHANCE:
+            # ВАЖНО: мгновенный краш — СТРОГО 1.00x. Значение 1.01x здесь
+            # означало бы, что игрок успевает забрать 1.01x в 12.5% раундов
+            # (возврат + копейка) и RTP на пороге 1.01x взлетал до 0.88.
+            return 1.00
+        if roll < ROCKET_INSTANT_CRASH_CHANCE + ROCKET_TIER_LOW_CHANCE:
+            low, high = ROCKET_TIER_LOW_RANGE
+        elif roll < (ROCKET_INSTANT_CRASH_CHANCE + ROCKET_TIER_LOW_CHANCE
+                     + ROCKET_TIER_MID_CHANCE):
+            low, high = ROCKET_TIER_MID_RANGE
+        else:
+            low, high = ROCKET_TIER_HIGH_RANGE
+        value = round(random.uniform(low, high), 2)
+        return float(min(max(value, ROCKET_MIN_CRASH), ROCKET_MAX_CRASH))
 
     def multiplier_at(self, now: float) -> float:
         """Множитель по времени полёта: exp(K * t) — плавно и независимо от
