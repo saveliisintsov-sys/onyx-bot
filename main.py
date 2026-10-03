@@ -1202,47 +1202,56 @@ async def mines_state_endpoint(current_user_id: int = Depends(get_current_user))
 # ---------------------------------------------------------------------------
 # 4f. CRYPTO ROCKET (Crash) — мультиплеерный азартный режим
 # ---------------------------------------------------------------------------
-# Вся логика режима живёт В ЭТОМ ФАЙЛЕ (по ТЗ отдельные .py-модули не создаём).
+# Архитектура: ОДНА общая комната на всех игроков, состояние — в памяти
+# процесса (переживать рестарт контейнера нечего: раунд длится секунды).
+# Всё живёт в ЭТОМ файле — отдельных .py-модулей и роутеров для режима нет.
 #
-# Правила комнаты (одна общая на всех подключённых игроков):
-#   • waiting (5 c)  — приём ставок; ставка списывается из ЕДИНОГО баланса
-#                      (bonus_stars -> balance, см. game_logic.charge_stars);
-#   • flying         — множитель растёт как exp(0.15 * t) от 1.00x; клиентам
-#                      идёт только текущий икс, КРАШПОИНТ скрыт до взрыва
-#                      (подсмотреть его через DevTools невозможно);
-#   • crashed (3 c)  — ракета взорвалась, ставки не успевших сгорают,
-#                      крашпоинт уходит в историю последних 10 иксов.
+# ФАЗЫ РАУНДА (переключает фоновый цикл rocket_loop):
+#   waiting (5 c)  — открыт приём ставок; Stars списываются с ЕДИНОГО баланса
+#                    игрока (game_logic.charge_stars_detailed: сначала
+#                    bonus_stars, потом balance);
+#   flying         — множитель растёт по закону multiplier(t) = exp(K * t)
+#                    от 1.00x; КРАШПОИНТ клиентам не отдаётся до самого
+#                    взрыва, поэтому его нельзя подсмотреть через DevTools
+#                    и «пережить» на гранике;
+#   crashed (3 c)  — ракета упала (RUG PULL), икс уходит в историю
+#                    последних 10 заходов, ставки не успевших сгорают.
 #
-# МАТЕМАТИКА (матожидание 0.96 в пользу платформы):
-#   крашпоинт генерируется как (1 - HOUSE_EDGE) / (1 - u), u ~ U(0,1), поэтому
-#   P(crash >= x) = (1 - HOUSE_EDGE) / x. Игрок, забирающий на любом x,
-#   получает в среднем P(crash >= x) * x = 1 - HOUSE_EDGE = 0.96 от ставки,
-#   то есть RTP = 96% (house edge 4%) при любом выбранном пороге.
+# МАТЕМАТИКА СТАВКИ (по ТЗ режима):
+#   • 4% раундов — мгновенный краш на 1.00x (игрок не успевает ничего);
+#   • иначе crash_point = round(max(1.01, (100 / U) * 0.96), 2), U ~ U(1, 100).
+#     Так как crash = 96 / U, то P(crash >= x) = (96/x - 1) / 99, а выплата
+#     игроку, забирающего на пороге x, равна x * P(crash >= x) = (96 - x) / 99.
+#     То есть RTP плавно убывает с ростом порога: ~0.95 у 2.00x, ~0.87 у
+#     10.00x, и в среднем игра остаётся в пользу платформы. Верхний край
+#     распределения срезан ROCKET_MAX_CRASH, иначе единичные хвосты (десятки
+#     иксов) растягивали бы раунд на десятки секунд.
 #
 # ЖИВОЙ ПОТОК (SSE):
-#   фоновая задача rocket_game_loop() (asyncio.create_task на startup) каждые
-#   50 мс обновляет комнату и ОДИН РАЗ публикует снапшот во все очереди
-#   подписчиков (rocket_subscribers), поэтому цена трансляции не зависит от
-#   числа подключённых клиентов — это критично для стабильности Docker.
-ROCKET_WAITING_SECONDS = 5.0        # сколько ждём ставки
-ROCKET_CRASHED_SECONDS = 3.0        # показ взрыва перед новым раундом
-ROCKET_TICK_SECONDS = 0.05          # шаг игрового цикла И поток SSE (50 мс)
+#   rocket_loop раз в 50 мс обновляет комнату и ОДИН раз собирает кадр,
+#   после чего раскладывает его в очереди подписчиков. N подключённых
+#   клиентов стоят одного расчёта — иначе 50-мс трансляция начала бы жечь
+#   event loop по мере роста онлайна.
+ROCKET_WAITING_SECONDS = 5.0        # окно приёма ставок, сек
+ROCKET_CRASHED_SECONDS = 3.0        # показ «RUG PULL» перед новым раундом
+ROCKET_TICK_SECONDS = 0.05          # шаг игрового цикла И частота SSE (50 мс)
+ROCKET_GROWTH_PER_SECOND = 0.18     # multiplier(t) = exp(0.18 * t)
 ROCKET_MIN_BET = 1                  # минимальная ставка в Stars
 ROCKET_MAX_BET = 100000             # защита от опечаток и абьюза
-ROCKET_HOUSE_EDGE = 0.04            # преимущество платформы (RTP = 0.96)
-ROCKET_GROWTH_PER_SECOND = 0.15     # multiplier(t) = exp(0.15 * t)
-ROCKET_MAX_CRASH = 25.0             # потолок крашпоинта (раунд не длится вечно)
 ROCKET_MIN_AUTO_CASHOUT = 1.01      # границы авто-кэшаута
 ROCKET_MAX_AUTO_CASHOUT = 1000.0
-ROCKET_HISTORY_SIZE = 10            # сколько последних иксов держим в истории
-ROCKET_MAX_BETS = 200               # потолок игроков в одном раунде (память)
-ROCKET_FEED_SIZE = 12               # сколько «вылетов» отдаём для анимации
+ROCKET_INSTANT_CRASH_CHANCE = 0.04  # 4% раундов падают на 1.00x
+ROCKET_MIN_CRASH = 1.01             # нижняя граница крашпоинта
+ROCKET_MAX_CRASH = 50.0             # потолок крашпоинта (обрезка хвоста)
+ROCKET_MAX_FLIGHT_SECONDS = 60.0    # страховка от переполнения exp() в полёте
+ROCKET_HISTORY_SIZE = 10            # сколько последних иксов храним
+ROCKET_MAX_BETS = 200               # потолок игроков в раунде (память/БД)
 ROCKET_QUEUE_SIZE = 4               # буфер подписчика SSE (медленный клиент)
-ROCKET_STREAM_KEEPALIVE = 15.0      # сек: реже — «: keep-alive» через прокси
+ROCKET_STREAM_KEEPALIVE = 15.0      # сек между keep-alive через прокси
 
 
 class RocketError(Exception):
-    """Бизнес-ошибка режима Crash (400 игроку с понятным текстом)."""
+    """Бизнес-ошибка режима Crash: превращается в 400 с понятным текстом."""
 
     def __init__(self, message: str, reason: str = 'error'):
         super().__init__(message)
@@ -1250,462 +1259,461 @@ class RocketError(Exception):
         self.reason = reason
 
 
-# ЕДИНОЕ состояние комнаты. Мутируется ТОЛЬКО под _rocket_lock: игровой цикл
-# и эндпоинты (ставка/кэшаут) работают в одном процессе, а синхронные списания
-# и начисления Stars уходят в отдельные потоки (asyncio.to_thread), поэтому
-# блокировка нужна ровно как в Mines (см. _mines_lock).
-rocket_room: dict = {
-    'status': 'waiting',            # waiting | flying | crashed
-    'round_id': 0,                  # номер раунда (waiting+flying+crashed)
-    'current_multiplier': 1.0,      # текущий икс (растёт от 1.00x)
-    'crash_point': None,            # секрет до взрыва
-    'active_bets': {},              # user_id -> {username, bet_amount, cashed_out, ...}
-    'history': [],                  # последние ROCKET_HISTORY_SIZE крашпоинтов
-    'live_feed': [],                # «ники, забравшие банк» для анимации на графике
-    'feed_seq': 0,                  # сквозной id события кэшаута (анимация)
-    'phase_ends_at': 0.0,           # time.monotonic() конца текущей фазы
-    'flight_started_at': 0.0,       # time.monotonic() старта полёта
-}
-
-_rocket_lock = threading.Lock()
-
-# Подписчики SSE: набор asyncio.Queue, живёт ТОЛЬКО в event loop FastAPI
-# (эндпоинт потока + генератор событий). Публикация — в rocket_game_loop.
-rocket_subscribers: set = set()
-
-# Фоновая задача игрового цикла (гасится на shutdown вместе с ботом).
-rocket_loop_task: asyncio.Task | None = None
-
-# Стартовая фаза: первый раунд начинается сразу после запуска сервера.
-# time.monotonic() напрямую: _rocket_now() объявлена ниже.
-rocket_room['phase_ends_at'] = time.monotonic() + ROCKET_WAITING_SECONDS
-
-
-def _rocket_now() -> float:
-    """Монотонное время для фаз раунда (устойчиво к переводам часов)."""
+def rocket_now() -> float:
+    """Монотонные часы фаз: не прыгают при переводе системного времени."""
     return time.monotonic()
 
 
-def _rocket_log(message: str):
-    """Логирование, устойчивое к кодировке консоли (Windows/cp1252).
+def rocket_log(message: str):
+    """Логирование, устойчивое к кодировке консоли (Windows/cp1251/cp1252).
 
-    print() с эмодзи может бросить UnicodeEncodeError внутри транзакции, из-за
-    чего уже совершённая выплата вернула бы ошибку игроку. См. _mines_log.
+    print() с эмодзи способен бросить UnicodeEncodeError прямо внутри
+    транзакции — тогда уже списанная ставка выглядела бы «потерянной».
     """
     try:
         print(message)
     except Exception:  # noqa: BLE001
         try:
-            print(str(message).encode('ascii', 'replace').decode('ascii'))
+            print(message.encode('ascii', 'replace').decode('ascii'))
         except Exception:  # noqa: BLE001
             pass
 
 
-def _rocket_generate_crash_point() -> float:
-    """Крашпоинт с P(crash >= x) = (1 - HOUSE_EDGE) / x.
+def rocket_name(user_id: int, username: str | None) -> str:
+    """Ник для таблицы ставок: @username либо нейтральный user<ID>."""
+    clean = (username or '').strip().lstrip('@')
+    return ('@' + clean) if clean else f'user{int(user_id)}'
 
-    Матожидание выплаты при кэшауте на любом иксе равно 1 - HOUSE_EDGE = 0.96,
-    то есть 96% возврата игрокам и 4% в пользу платформы. Значение округляется
-    ВНИЗ до 0.01 и подрезается в [1.00, ROCKET_MAX_CRASH], чтобы «мгновенный»
-    взрыв ниже старта (0.96x) и бесконечный полёт были невозможны.
+
+class RocketState:
+    """ЕДИНОЕ состояние комнаты Crash.
+
+    Хранится в памяти процесса и мутируется ТОЛЬКО под self.lock: фоновый
+    игровой цикл и HTTP-эндпоинты (ставка/кэшаут) работают в одном процессе,
+    а синхронные операции с БД уходят в потоки (asyncio.to_thread), поэтому
+    блокировка обязана быть такой же, как у Mines.
     """
-    u = random.random()
-    raw = (1.0 - ROCKET_HOUSE_EDGE) / (1.0 - u)
-    crash = math.floor(raw * 100.0) / 100.0
-    return float(min(max(crash, 1.0), ROCKET_MAX_CRASH))
 
+    def __init__(self):
+        self.lock = threading.Lock()
+        # --- состояние раунда (по ТЗ) ---
+        self.status: str = 'waiting'          # waiting | flying | crashed
+        self.current_multiplier: float = 1.0   # текущий икс, от 1.00x
+        self.crash_point: float = ROCKET_MIN_CRASH   # секрет до взрыва
+        self.time_to_start: float = ROCKET_WAITING_SECONDS
+        self.active_bets: dict = {}           # user_id -> запись о ставке
+        self.history: list = []               # последние ROCKET_HISTORY_SIZE иксов
+        # --- служебное ---
+        self.round_id: int = 0                # счётчик раундов
+        self.phase_ends_at: float = 0.0       # когда текущая фаза закончится
+        self.flight_started_at: float = 0.0   # отсчёт времени полёта
+        self.live_feed: list = []             # последние кэшауты (для Canvas)
+        self.feed_seq: int = 0                # сквозной id события фида
+        self.subscribers: set = set()         # asyncio.Queue подписчиков SSE
+        self.phase_ends_at = rocket_now() + ROCKET_WAITING_SECONDS
 
-def _rocket_normalize_username(user_id: int, username: str | None) -> str:
-    """Отображаемый ник в таблице ставок: @username или резерв user<ID>."""
-    name = (username or '').strip().lstrip('@')
-    return ('@' + name) if name else f'user{int(user_id)}'
+    # -- фазы раунда --------------------------------------------------------
 
+    def begin_waiting(self, now: float) -> None:
+        """Новый раунд: чистим ставки/фид и открываем окно приёма на 5 секунд."""
+        self.status = 'waiting'
+        self.round_id += 1
+        self.current_multiplier = 1.0
+        self.time_to_start = ROCKET_WAITING_SECONDS
+        self.active_bets = {}
+        self.live_feed = []
+        self.flight_started_at = 0.0
+        self.phase_ends_at = now + ROCKET_WAITING_SECONDS
 
-def _rocket_state_payload() -> dict:
-    """Снапшот комнаты для SSE/JSON: то, что видит игрок (без крашпоинта до взрыва).
+    def begin_flight(self, now: float) -> None:
+        """Старт полёта: множитель снова 1.00x, крашпоинт становится секретом."""
+        self.status = 'flying'
+        self.current_multiplier = 1.0
+        self.crash_point = self.roll_crash_point()
+        self.flight_started_at = now
+        rocket_log(f'[ROCKET] раунд {self.round_id}: взлёт, '
+                   f'игроков {len(self.active_bets)}')
 
-    Крашпоинт раскрывается ТОЛЬКО в статусе crashed — иначе клиент мог бы
-    прочитать секрет раунда и забрать выигрыш перед самым взрывом.
-    """
-    with _rocket_lock:
-        status = rocket_room['status']
-        multiplier = round(float(rocket_room['current_multiplier']), 2)
-        time_left = 0.0
-        elapsed = 0.0
-        if status == 'waiting':
-            time_left = max(0.0, round(float(rocket_room['phase_ends_at'])
-                                       - _rocket_now(), 1))
-        if status == 'flying':
-            elapsed = max(0.0, round(_rocket_now()
-                                     - float(rocket_room['flight_started_at']), 2))
+    def end_flight(self, now: float) -> None:
+        """Взрыв: фиксируем икс, пишем в историю, сгорают невыкупленные ставки."""
+        final = round(self.current_multiplier, 2)
+        self.status = 'crashed'
+        self.current_multiplier = final
+        self.phase_ends_at = now + ROCKET_CRASHED_SECONDS
+        self.history = (self.history + [final])[-ROCKET_HISTORY_SIZE:]
+        burned = sum(1 for bet in self.active_bets.values()
+                     if not bet['cashed_out'])
+        rocket_log(f'[ROCKET] раунд {self.round_id} RUG PULL на x{final:.2f} '
+                   f'(сгорело ставок: {burned})')
 
-        bets = {}
-        for user_id, entry in rocket_room['active_bets'].items():
-            bets[str(int(user_id))] = {
-                'user_id': int(user_id),
-                'username': entry.get('username'),
-                'photo_url': entry.get('photo_url') or '',
-                'bet_amount': int(entry.get('bet_amount', 0)),
-                'cashed_out': bool(entry.get('cashed_out')),
-                'win_multiplier': round(float(entry.get('win_multiplier', 0.0) or 0.0), 2),
-                'win_amount': int(entry.get('win_amount', 0) or 0),
-                'auto_cashout': entry.get('auto_cashout'),
+    # -- математика ---------------------------------------------------------
+
+    @staticmethod
+    def roll_crash_point() -> float:
+        """Крашпоинт раунда: 4% — мгновенный краш 1.00x, иначе
+        round(max(1.01, (100 / random.uniform(1, 100)) * 0.96), 2)."""
+        if random.random() < ROCKET_INSTANT_CRASH_CHANCE:
+            return 1.0
+        raw = (100.0 / random.uniform(1.0, 100.0)) * 0.96
+        return float(min(max(round(max(ROCKET_MIN_CRASH, raw), 2), 1.0),
+                         ROCKET_MAX_CRASH))
+
+    def multiplier_at(self, now: float) -> float:
+        """Множитель по времени полёта: exp(K * t) — плавно и независимо от
+        частоты тиков (шаг «+= …» каждые 50 мс давал бы рывки в UI).
+
+        Время полёта ЖЁСТКО ограничено: exp() от «грязного» flight_started_at
+        (например, 0 при первом такте после рестарта) дал бы OverflowError,
+        цикл проглотал бы исключение — и комната навсегда залипла бы в фазе
+        flying. Реально раунд живёт не дольше ln(ROCKET_MAX_CRASH)/K ≈ 22 c,
+        поэтому потолок в 60 c физически недостижим, но страхует от арифметики.
+        """
+        elapsed = min(ROCKET_MAX_FLIGHT_SECONDS,
+                      max(0.0, now - self.flight_started_at))
+        return round(math.exp(ROCKET_GROWTH_PER_SECOND * elapsed), 2)
+
+    # -- вспомогательное ----------------------------------------------------
+
+    def push_feed(self, bet: dict, multiplier: float, win_amount: int) -> None:
+        """Регистрирует кэшаут в live-фиде (всплывающие плашки в Canvas).
+
+        Вызывается ТОЛЬКО под self.lock: фид — часть состояния комнаты,
+        которую тут же раздаёт очередной кадр SSE.
+        """
+        self.feed_seq += 1
+        self.live_feed.append({
+            'id': self.feed_seq,
+            'user_id': bet['user_id'],
+            'username': bet['username'],
+            'multiplier': round(float(multiplier), 2),
+            'win_amount': int(win_amount),
+            'auto': bool(bet.get('auto_cashout')),
+        })
+        del self.live_feed[:-ROCKET_HISTORY_SIZE]
+
+    def snapshot(self) -> dict:
+        """Кадр для SSE: ровно те поля, которые видит игрок.
+
+        crash_point отдаётся ТОЛЬКО после взрыва — иначе клиент прочитал бы
+        секрет раунда прямо из потока и забрал выигрыш за долю секунды до
+        «RUG PULL».
+        """
+        now = rocket_now()
+        with self.lock:
+            if self.status == 'waiting':
+                self.time_to_start = max(0.0, round(self.phase_ends_at - now, 1))
+            elif self.status == 'flying':
+                self.time_to_start = max(0.0, round(now - self.flight_started_at, 2))
+            else:
+                self.time_to_start = 0.0
+            return {
+                'status': self.status,
+                'round_id': self.round_id,
+                'multiplier': round(self.current_multiplier, 2),
+                'crash_point': (round(self.crash_point, 2)
+                                if self.status == 'crashed' else None),
+                'time_left': self.time_to_start,
+                'bets': [dict(bet) for bet in self.active_bets.values()],
+                'history': list(self.history),
+                'live_feed': list(self.live_feed),
+                'players_online': len(self.subscribers),
             }
 
-        crash_point = None
-        if status == 'crashed' and rocket_room['crash_point'] is not None:
-            crash_point = round(float(rocket_room['crash_point']), 2)
 
-        return {
-            'status': status,
-            'round_id': int(rocket_room['round_id']),
-            'current_multiplier': multiplier,
-            'crash_point': crash_point,
-            'active_bets': bets,
-            'history': list(rocket_room['history']),
-            'time_left_to_start': time_left,
-            'flight_elapsed': elapsed,
-            'live_feed': list(rocket_room['live_feed'][-ROCKET_FEED_SIZE:]),
-            'players_online': len(rocket_subscribers),
-            'server_time': time.time(),
-        }
+ROCKET = RocketState()                   # единственный экземпляр комнаты
+ROCKET_TASK: asyncio.Task | None = None  # фоновая задача игрового цикла
 
 
-def _rocket_push_feed(entry: dict, multiplier: float, win_amount: int):
-    """Регистрирует кэшаут в live-фиде («🔥 @alex забрал x3.45 (+1500 Stars)»).
+# ---------------------------------------------------------------------------
+# 4f.1. Деньги: списание ставки и начисление выигрыша (единый баланс Stars)
+# ---------------------------------------------------------------------------
 
-    Вызывается ТОЛЬКО с захваченным _rocket_lock (внутри цикла или эндпоинта):
-    фид — часть состояния комнаты, которую тут же рассылает publisher.
+def rocket_charge(user_id: int, bet_amount: int) -> int:
+    """Списывает ставку с баланса игрока и возвращает новый баланс.
+
+    charge_stars_detailed работает с ЕДИНЫМ балансом проекта: сначала
+    bonus_stars, затем balance — ровно так же, как платный прокрут рулетки,
+    поэтому игрок не может «удвоить» бонусные звёзды через Crash.
     """
-    rocket_room['feed_seq'] = int(rocket_room.get('feed_seq', 0)) + 1
-    feed = list(rocket_room.get('live_feed') or [])
-    feed.append({
-        'id': int(rocket_room['feed_seq']),
-        'user_id': int(entry.get('user_id', 0)),
-        'username': entry.get('username') or 'player',
-        'bet_amount': int(entry.get('bet_amount', 0)),
-        'multiplier': round(float(multiplier), 2),
-        'win_amount': int(win_amount),
-        'auto': bool(entry.get('auto_cashout')),
-    })
-    rocket_room['live_feed'] = feed[-ROCKET_FEED_SIZE:]
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id=int(user_id)).with_for_update().first()
+        if user is None:
+            # Авторизованный игрок мог ещё не открыть профиль — создаём пустой.
+            user = User(id=int(user_id), balance=0.0, bonus_stars=0.0)
+            db.add(user)
+            db.flush()
+        charged = charge_stars_detailed(user, bet_amount)
+        if not charged['ok']:
+            db.rollback()
+            raise RocketError('Недостаточно звёзд для ставки', 'insufficient_funds')
+        db.commit()
+        return get_total_stars(user)
+    except RocketError:
+        db.rollback()
+        raise
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        rocket_log(f'[ROCKET BET ERROR] user={user_id}: {exc}')
+        raise RocketError('Не удалось списать ставку — попробуйте ещё раз', 'db_error')
+    finally:
+        db.close()
 
 
-def _rocket_publish():
-    """Публикует снапшот комнаты во ВСЕ очереди подписчиков (event loop).
+def rocket_payout(user_id: int, amount: int) -> int:
+    """Начисляет выигрыш на баланс и возвращает новый баланс (0 при ошибке).
 
-    Один расчёт + неблокирующая рассылка на такт: медленный клиент теряет
-    кадры (очередь переполнена), но НЕ тормозит остальных и не блокирует цикл.
-    """
-    if not rocket_subscribers:
-        return
-    frame = json.dumps(_rocket_state_payload(), ensure_ascii=False)
-    for queue in list(rocket_subscribers):
-        try:
-            queue.put_nowait(frame)
-        except asyncio.QueueFull:
-            pass
-        except Exception as e:  # noqa: BLE001
-            print(f'[ROCKET PUBLISH ERROR] {e}')
-
-
-def _rocket_credit(user_id: int, amount: int) -> int:
-    """Начисляет выигрыш Crash и возвращает новый ЕДИНЫЙ баланс игрока.
-
-    Звёзды идут на основной баланс (credit_stars, floor-семантика как во всём
-    проекте). Ошибка начисления не роняет раунд: пишем в лог и отдаём 0.
+    Ошибка начисления не должна ронять раунд целиком: пишем в лог и отдаём 0,
+    иначе один сбой БД обнулил бы выигрыши всей комнаты.
     """
     db = SessionLocal()
     try:
         user = db.query(User).filter_by(id=int(user_id)).with_for_update().first()
         if user is None:
             db.rollback()
-            print(f'[ROCKET CREDIT] игрок {user_id} не найден — выплата {amount} Stars не выполнена')
+            rocket_log(f'[ROCKET PAYOUT] игрок {user_id} не найден — '
+                       f'выплата {amount} Stars не выполнена')
             return 0
         credit_stars(user, amount)
         db.commit()
         return get_total_stars(user)
-    except Exception as e:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         db.rollback()
-        print(f'[ROCKET CREDIT ERROR] user={user_id} amount={amount}: {e}')
+        rocket_log(f'[ROCKET PAYOUT ERROR] user={user_id} amount={amount}: {exc}')
         return 0
     finally:
         db.close()
 
 
-def _rocket_place_bet(user_id: int, username: str | None, photo_url: str | None,
-                      bet_amount, auto_cashout) -> dict:
-    """Принимает ставку игрока в фазе ожидания (waiting) и списывает Stars.
+def rocket_validate_bet(bet_amount, auto_cashout):
+    """Проверяет и нормализует тело POST /api/rocket/bet -> (bet, target).
 
-    АТОМАРНОСТЬ: _rocket_lock сериализует приём ставки с игровым циклом, поэтому
-    ставка физически не может пройти «на лету» (status остаётся waiting, пока мы
-    держим блокировку), а двойной тап по кнопке не создаёт вторую ставку.
-    Личность игрока берётся из подписанного initData (AuthContext) — ник/аватар
-    нельзя подделать телом запроса (оно лишь дополняет профиль).
+    Отсекаем опечатки и абьюз ДО списания денег: авто-кэшаут ниже 1.01x не
+    имеет смысла (нечего выигрывать), выше 1000x недостижим за раунд.
     """
     try:
         bet = int(bet_amount)
     except (TypeError, ValueError):
         raise RocketError('Некорректная ставка', 'invalid_bet')
     if bet < ROCKET_MIN_BET or bet > ROCKET_MAX_BET:
-        raise RocketError(
-            f'Ставка должна быть от {ROCKET_MIN_BET} до {ROCKET_MAX_BET} Stars',
-            'invalid_bet',
-        )
+        raise RocketError(f'Ставка должна быть от {ROCKET_MIN_BET} '
+                          f'до {ROCKET_MAX_BET} Stars', 'invalid_bet')
 
     target = None
-    if auto_cashout is not None and auto_cashout != '':
+    if auto_cashout not in (None, ''):
         try:
-            target = round(float(auto_cashout), 2)
+            value = float(auto_cashout)
         except (TypeError, ValueError):
             raise RocketError('Некорректный авто-кэшаут', 'invalid_auto_cashout')
-        if not (ROCKET_MIN_AUTO_CASHOUT <= target <= ROCKET_MAX_AUTO_CASHOUT):
+        # Округляем ВВЕРХ до копейки икса: round() дал бы 2.005 -> 2.00, и
+        # игрок получил бы авто-забор НИЖЕ заказанного (банковское округление).
+        target = math.ceil(value * 100) / 100
+        if not ROCKET_MIN_AUTO_CASHOUT <= target <= ROCKET_MAX_AUTO_CASHOUT:
             raise RocketError(
                 f'Авто-кэшаут: от {ROCKET_MIN_AUTO_CASHOUT:.2f}x '
-                f'до {ROCKET_MAX_AUTO_CASHOUT:.0f}x',
-                'invalid_auto_cashout',
-            )
+                f'до {ROCKET_MAX_AUTO_CASHOUT:.0f}x', 'invalid_auto_cashout')
+    return bet, target
 
-    with _rocket_lock:
-        if rocket_room['status'] != 'waiting':
-            raise RocketError('Приём ставок закрыт — раунд уже начался', 'round_started')
-        if int(user_id) in rocket_room['active_bets']:
+
+def rocket_place_bet(user_id: int, username: str | None,
+                     photo_url: str | None, bet_amount, auto_cashout) -> dict:
+    """Принимает ставку в фазе waiting и списывает Stars.
+
+    Атомарность: self.lock сериализует приём ставки с игровым циклом, поэтому
+    ставка физически не может пройти «на лету» (пока держим блокировку, статус
+    остаётся waiting), а двойной тап по кнопке не создаёт вторую ставку.
+    Личность игрока берётся из подписанного initData (AuthContext) — ник и
+    аватар нельзя подделать телом запроса (оно лишь дополняет профиль).
+    """
+    bet, target = rocket_validate_bet(bet_amount, auto_cashout)
+    with ROCKET.lock:
+        if ROCKET.status != 'waiting':
+            raise RocketError('Приём ставок закрыт — раунд уже начался',
+                              'round_started')
+        if int(user_id) in ROCKET.active_bets:
             raise RocketError('Ставка на этот раунд уже сделана', 'already_bet')
-        if len(rocket_room['active_bets']) >= ROCKET_MAX_BETS:
+        if len(ROCKET.active_bets) >= ROCKET_MAX_BETS:
             raise RocketError('Раунд переполнен — успейте на следующий', 'room_full')
-
-        db = SessionLocal()
-        try:
-            user = db.query(User).filter_by(id=int(user_id)).with_for_update().first()
-            if user is None:
-                # Авторизованный игрок мог ещё не открыть профиль — создаём пустой.
-                user = User(id=int(user_id), balance=0.0, bonus_stars=0.0)
-                db.add(user)
-                db.flush()
-            charged = charge_stars_detailed(user, bet)
-            if not charged['ok']:
-                db.rollback()
-                raise RocketError('Недостаточно звёзд для ставки', 'insufficient_funds')
-            db.commit()
-            balance = get_total_stars(user)
-        except RocketError:
-            db.rollback()
-            raise
-        except Exception as e:  # noqa: BLE001
-            db.rollback()
-            print(f'[ROCKET BET ERROR] {e}')
-            raise RocketError('Не удалось списать ставку — попробуйте ещё раз', 'db_error')
-        finally:
-            db.close()
-
-        rocket_room['active_bets'][int(user_id)] = {
+        balance = rocket_charge(user_id, bet)
+        ROCKET.active_bets[int(user_id)] = {
             'user_id': int(user_id),
-            'username': _rocket_normalize_username(user_id, username),
+            'username': rocket_name(user_id, username),
             'photo_url': (photo_url or '')[:512],
             'bet_amount': bet,
             'cashed_out': False,
             'win_multiplier': 0.0,
             'win_amount': 0,
             'auto_cashout': target,
-            'round_id': int(rocket_room['round_id']),
         }
-        round_id = int(rocket_room['round_id'])
-
-    _rocket_log(f'[ROCKET] user={user_id} ставка {bet} Stars (раунд {round_id}, '
-                f'авто-кэшаут={target})')
+        round_id = ROCKET.round_id
+    rocket_log(f'[ROCKET] user={user_id} поставил {bet} Stars '
+               f'(раунд {round_id}, авто={target})')
     return {
         'status': 'success',
         'bet_amount': bet,
         'auto_cashout': target,
         'round_id': round_id,
         'new_balance': balance,
-        'state': _rocket_state_payload(),
+        'state': ROCKET.snapshot(),
     }
 
 
-def _rocket_cashout(user_id: int) -> dict:
-    """Фиксирует выигрыш игрока: bet_amount * текущий икс (ЦЕЛЫЕ Stars).
+def rocket_cashout(user_id: int) -> dict:
+    """Фиксирует выигрыш: int(ставка * текущий икс).
 
-    Мировой множитель берётся из комнаты и НЕ может превышать крашпоинт: даже
-    если запрос пришёл в тот же такт, когда ракета взорвалась, выплата считается
-    по честному финальному иксу (min(current, crash_point)).
+    Мировой множитель берётся из комнаты и НЕ может превысить крашпоинт: если
+    запрос пришёл в тот же такт, когда ракета упала, выплата считается по
+    честному финальному иксу min(текущий, crash_point).
     """
-    with _rocket_lock:
-        entry = rocket_room['active_bets'].get(int(user_id))
-        if entry is None:
+    with ROCKET.lock:
+        bet = ROCKET.active_bets.get(int(user_id))
+        if bet is None:
             raise RocketError('У вас нет ставки в этом раунде', 'no_bet')
-        if entry['cashed_out']:
-            raise RocketError('Вы уже забрали выигрыш в этом раунде', 'already_cashed_out')
-        if rocket_room['status'] != 'flying':
-            raise RocketError('Забрать выигрыш можно только во время полёта ракеты',
+        if bet['cashed_out']:
+            raise RocketError('Вы уже забрали выигрыш в этом раунде',
+                              'already_cashed_out')
+        if ROCKET.status != 'flying':
+            raise RocketError('Забрать выигрыш можно только во время полёта',
                               'not_flying')
-
-        multiplier = round(float(rocket_room['current_multiplier']), 2)
-        if rocket_room['crash_point'] is not None:
-            multiplier = min(multiplier, round(float(rocket_room['crash_point']), 2))
-        win_amount = int(float(entry['bet_amount']) * multiplier)
-
+        multiplier = round(ROCKET.current_multiplier, 2)
+        multiplier = min(multiplier, round(ROCKET.crash_point, 2))
+        win_amount = int(bet['bet_amount'] * multiplier)
         # Блокировка держится и на время выплаты: цикл не «взорвёт» ракету
-        # между расчётом и начислением, поэтому выигрыш не может потеряться.
-        balance = _rocket_credit(int(user_id), win_amount)
-        entry['cashed_out'] = True
-        entry['win_multiplier'] = multiplier
-        entry['win_amount'] = win_amount
-        _rocket_push_feed(entry, multiplier, win_amount)
+        # между расчётом и начислением, поэтому выигрыш не пропадёт.
+        balance = rocket_payout(user_id, win_amount)
+        bet['cashed_out'] = True
+        bet['win_multiplier'] = multiplier
+        bet['win_amount'] = win_amount
+        ROCKET.push_feed(bet, multiplier, win_amount)
+    rocket_log(f'[ROCKET] user={user_id} забрал x{multiplier:.2f} '
+               f'(+{win_amount} Stars)')
+    return {
+        'status': 'success',
+        'cashed_out': True,
+        'win_multiplier': multiplier,
+        'win_amount': win_amount,
+        'new_balance': balance,
+    }
 
-        _rocket_log(f'[ROCKET] user={user_id} забрал x{multiplier:.2f} '
-                    f'(+{win_amount} Stars)')
-        return {
-            'status': 'success',
-            'cashed_out': True,
-            'win_multiplier': multiplier,
-            'win_amount': win_amount,
-            'new_balance': balance,
-        }
 
+# ---------------------------------------------------------------------------
+# 4f.2. Фоновый игровой цикл: waiting -> flying -> crashed -> waiting...
+# ---------------------------------------------------------------------------
 
-async def _rocket_process_auto_cashouts():
-    """Авто-кэшаут: выплачивает всем, чья цель достигнута ДО взрыва ракеты.
+async def rocket_pay_auto_cashouts():
+    """Выплачивает всем, чья цель авто-кэшаута достигнута ДО взрыва.
 
-    Вызывается игровым циклом в такте, когда ракета дошла до крашпоинта:
-    цели, попавшие точно на границу (равные крашпоинту), выигрывают — это
-    ожидаемое игроками поведение «поставил на 2.00x — забрал на 2.00x».
+    Вызывается циклом в такте, когда ракета дошла до крашпоинта: цели,
+    попавшие ровно на границу (равные крашпоинту), выигрывают — этого
+    поведения игроки ждут от «поставил на 2.00x — забрал на 2.00x».
     """
-    with _rocket_lock:
-        if rocket_room['status'] != 'flying':
+    with ROCKET.lock:
+        if ROCKET.status != 'flying':
             return
-        effective = float(rocket_room['current_multiplier'])
-        if rocket_room['crash_point'] is not None:
-            effective = min(effective, float(rocket_room['crash_point']))
+        reached = min(ROCKET.current_multiplier, ROCKET.crash_point)
         pending = []
-        for user_id, entry in rocket_room['active_bets'].items():
-            target = entry.get('auto_cashout')
-            if entry.get('cashed_out') or not target:
+        for user_id, bet in ROCKET.active_bets.items():
+            target = bet.get('auto_cashout')
+            if bet['cashed_out'] or not target or float(target) > reached:
                 continue
-            if float(target) > effective:
-                continue
-            win_amount = int(float(entry['bet_amount']) * float(target))
-            entry['cashed_out'] = True
-            entry['win_multiplier'] = round(float(target), 2)
-            entry['win_amount'] = win_amount
-            _rocket_push_feed(entry, float(target), win_amount)
-            pending.append((int(user_id), win_amount, float(target)))
-
+            win_amount = int(bet['bet_amount'] * float(target))
+            bet['cashed_out'] = True
+            bet['win_multiplier'] = round(float(target), 2)
+            bet['win_amount'] = win_amount
+            ROCKET.push_feed(bet, float(target), win_amount)
+            pending.append((user_id, win_amount, float(target)))
+    # Выплаты — уже без блокировки: это поход в БД, держать комнату нельзя.
     for user_id, win_amount, target in pending:
-        await asyncio.to_thread(_rocket_credit, user_id, win_amount)
-        _rocket_log(f'[ROCKET] авто-кэшаут user={user_id}: x{target:.2f} '
-                    f'-> +{win_amount} Stars')
+        await asyncio.to_thread(rocket_payout, user_id, win_amount)
+        rocket_log(f'[ROCKET] авто-кэшаут user={user_id}: x{target:.2f} '
+                   f'-> +{win_amount} Stars')
 
 
-def _rocket_start_waiting(now: float):
-    """Новый раунд: чистим ставки/фид и открываем приём ставок на 5 секунд."""
-    rocket_room['status'] = 'waiting'
-    rocket_room['round_id'] = int(rocket_room['round_id']) + 1
-    rocket_room['current_multiplier'] = 1.0
-    rocket_room['crash_point'] = None
-    rocket_room['active_bets'] = {}
-    rocket_room['live_feed'] = []
-    rocket_room['flight_started_at'] = 0.0
-    rocket_room['phase_ends_at'] = now + ROCKET_WAITING_SECONDS
+def rocket_broadcast(frame: str) -> None:
+    """Раскладывает готовый кадр SSE в очереди подписчиков (event loop).
 
-
-def _rocket_start_flight(now: float):
-    """Старт полёта: генерируем секретный крашпоинт, множитель снова 1.00x."""
-    rocket_room['status'] = 'flying'
-    rocket_room['current_multiplier'] = 1.0
-    rocket_room['crash_point'] = _rocket_generate_crash_point()
-    rocket_room['flight_started_at'] = now
-    _rocket_log(f'[ROCKET] раунд {rocket_room["round_id"]}: полёт начался, '
-                f'игроков {len(rocket_room["active_bets"])}')
-
-
-def _rocket_finish_flight(now: float):
-    """Взрыв: фиксируем крашпоинт финальным иксом и показываем его 3 секунды."""
-    crash_point = round(float(rocket_room['current_multiplier']), 2)
-    rocket_room['status'] = 'crashed'
-    rocket_room['current_multiplier'] = crash_point
-    rocket_room['phase_ends_at'] = now + ROCKET_CRASHED_SECONDS
-    history = list(rocket_room['history'])
-    history.append(crash_point)
-    rocket_room['history'] = history[-ROCKET_HISTORY_SIZE:]
-    losers = sum(1 for e in rocket_room['active_bets'].values()
-                 if not e.get('cashed_out'))
-    _rocket_log(f'[ROCKET] раунд {rocket_room["round_id"]} взорвался на '
-                f'x{crash_point:.2f} (сгорело ставок: {losers})')
-
-
-async def _rocket_tick():
-    """Один шаг игрового цикла (ROCKET_TICK_SECONDS): фазы и рост множителя."""
-    now = _rocket_now()
-    reached_crash = False
-    with _rocket_lock:
-        status = rocket_room['status']
-        if status == 'waiting':
-            if now >= float(rocket_room['phase_ends_at']):
-                _rocket_start_flight(now)
-            return
-        if status == 'crashed':
-            if now >= float(rocket_room['phase_ends_at']):
-                _rocket_start_waiting(now)
-            return
-
-        # flying: multiplier(t) = exp(GROWTH * t) — плавный рост от 1.00x.
-        elapsed = max(0.0, now - float(rocket_room['flight_started_at']))
-        multiplier = round(math.exp(ROCKET_GROWTH_PER_SECOND * elapsed), 2)
-        crash_point = float(rocket_room['crash_point'] or 1.0)
-        reached_crash = multiplier >= crash_point
-        rocket_room['current_multiplier'] = crash_point if reached_crash else multiplier
-
-    if not reached_crash:
-        return
-
-    # Сначала выплачиваем авто-кэшауты на границе, только потом взрываем ракету.
-    await _rocket_process_auto_cashouts()
-    with _rocket_lock:
-        if rocket_room['status'] == 'flying':
-            _rocket_finish_flight(_rocket_now())
-
-
-async def rocket_game_loop():
-    """Фоновый игровой цикл Crash: waiting -> flying -> crashed -> waiting.
-
-    Запускается на startup через asyncio.create_task (см. on_startup) и живёт
-    в том же event loop, что FastAPI и polling Telegram-бота. Каждый такт
-    комната обновляется и ОДИН раз публикуется во все SSE-подписки, поэтому
-    50-мс трансляция не дорожает с ростом числа игроков.
+    Один расчёт на всех клиентов: медленный подписчик просто теряет кадры
+    по переполненной очереди, но никогда не тормозит ни цикл, ни соседей.
     """
-    _rocket_log(f'[ROCKET] игровой цикл запущен (ожидание '
-                f'{ROCKET_WAITING_SECONDS:.0f} с, после взрыва '
-                f'{ROCKET_CRASHED_SECONDS:.0f} с, шаг '
-                f'{ROCKET_TICK_SECONDS * 1000:.0f} мс)')
+    for queue in list(ROCKET.subscribers):
+        try:
+            queue.put_nowait(frame)
+        except asyncio.QueueFull:
+            pass          # клиент не успевает — следующий кадр его догонит
+        except Exception as exc:  # noqa: BLE001
+            rocket_log(f'[ROCKET BROADCAST ERROR] {exc}')
+
+
+async def rocket_tick():
+    """Один шаг игрового цикла (ROCKET_TICK_SECONDS): смена фаз и рост икса."""
+    now = rocket_now()
+    exploded = False
+    with ROCKET.lock:
+        if ROCKET.status == 'waiting':
+            if now >= ROCKET.phase_ends_at:
+                ROCKET.begin_flight(now)
+            return
+        if ROCKET.status == 'crashed':
+            if now >= ROCKET.phase_ends_at:
+                ROCKET.begin_waiting(now)
+            return
+        # flying: множитель растёт до крашпоинта включительно.
+        ROCKET.current_multiplier = ROCKET.multiplier_at(now)
+        exploded = ROCKET.current_multiplier >= ROCKET.crash_point
+        if exploded:
+            ROCKET.current_multiplier = ROCKET.crash_point
+    if not exploded:
+        return
+    # Сначала выплачиваем авто-кэшауты на границе, только потом роняем ракету.
+    await rocket_pay_auto_cashouts()
+    with ROCKET.lock:
+        if ROCKET.status == 'flying':
+            ROCKET.end_flight(rocket_now())
+
+
+async def rocket_loop():
+    """Бесконечный цикл комнаты: обновляет состояние и шлёт кадр каждые 50 мс.
+
+    Запускается на startup через asyncio.create_task и живёт в том же event
+    loop, что FastAPI и polling Telegram-бота.
+    """
+    rocket_log(f'[ROCKET] игровой цикл запущен (ожидание '
+               f'{ROCKET_WAITING_SECONDS:.0f} с, пауза после взрыва '
+               f'{ROCKET_CRASHED_SECONDS:.0f} с, шаг '
+               f'{ROCKET_TICK_SECONDS * 1000:.0f} мс)')
     while True:
         try:
-            await _rocket_tick()
-            _rocket_publish()
+            await rocket_tick()
+            if ROCKET.subscribers:
+                rocket_broadcast(json.dumps(ROCKET.snapshot(),
+                                            ensure_ascii=False))
         except asyncio.CancelledError:
-            _rocket_log('[ROCKET] игровой цикл остановлен')
+            rocket_log('[ROCKET] игровой цикл остановлен')
             raise
-        except Exception as e:  # noqa: BLE001
-            # Ошибка одного такта не должна убивать комнату целиком.
-            print(f'[ROCKET LOOP ERROR] {e}')
+        except Exception as exc:  # noqa: BLE001
+            # Сбой одного такта не должен убивать комнату целиком.
+            rocket_log(f'[ROCKET LOOP ERROR] {exc}')
         await asyncio.sleep(ROCKET_TICK_SECONDS)
 
 
-# --- ЭНДПОИНТЫ CRYPTO ROCKET -------------------------------------------------
-
+# ---------------------------------------------------------------------------
+# 4f.3. Эндпоинты API
+# ---------------------------------------------------------------------------
 
 class RocketBetRequest(BaseModel):
-    """POST /api/rocket/bet — ставка на текущий раунд (до старта).
+    """POST /api/rocket/bet — ставка на текущий раунд (только в фазе waiting).
 
-    auto_cashout — необязательная цель авто-кэшаута (напр. 2.00). Личность
-    игрока берётся из подписанного initData; лишние поля клиента игнорируем.
+    user_id в теле ЗАПРЕЩЁН как источник личности: он всегда берётся из
+    подписанного initData. Лишние поля клиента (в т.ч. user_id) игнорируем,
+    поэтому подделать чужую ставку телом запроса невозможно.
     """
+    user_id: int | None = None      # принимается, но игнорируется (совместимость)
     bet_amount: int
     auto_cashout: float | None = None
     model_config = ConfigDict(extra="ignore")
 
 
-def get_rocket_stream_user(
+def rocket_stream_user(
     init_data: str | None = Query(None, alias="init_data"),
     x_telegram_init_data: str | None = Header(None, alias="X-Telegram-Init-Data"),
     authorization: str | None = Header(None, alias="Authorization"),
@@ -1714,7 +1722,7 @@ def get_rocket_stream_user(
     """Авторизация SSE-потока: подписанный initData в заголовке ИЛИ в query.
 
     Зачем query: нативный EventSource в браузере НЕ умеет отправлять кастомные
-    заголовки, а без авторизации поток отдавать нельзя. Подпись проверяется тем
+    заголовки, а отдавать поток без авторизации нельзя. Подпись проверяется тем
     же HMAC-SHA256 (validate_init_data — единая точка доверия security.py),
     поэтому user_id подделать невозможно: в URL уходит уже существующий у
     клиента токен, а не новое доверие к его содержимому.
@@ -1730,23 +1738,22 @@ def get_rocket_stream_user(
         raise HTTPException(status_code=401,
                             detail="Отсутствует initData для потока")
     try:
-        data = validate_init_data(raw, bot_token)
-        return extract_user_id(data)
+        return extract_user_id(validate_init_data(raw, bot_token))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-def _rocket_sse_frame(payload) -> str:
-    """Кадр SSE: dict (первый снапшот) или уже сериализованный JSON из очереди."""
+def rocket_sse(payload) -> str:
+    """Оформляет кадр SSE: принимает и dict, и уже сериализованную строку."""
     if isinstance(payload, str):
-        return f'data: {payload}\n\n'
+        return 'data: ' + payload + '\n\n'
     return 'data: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
 
 
 @app.post("/api/rocket/bet")
 @app.post("/rocket/bet")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def rocket_bet(req: RocketBetRequest,
-                     ctx: AuthContext = Depends(get_auth_context)):
+async def api_rocket_bet(req: RocketBetRequest,
+                        ctx: AuthContext = Depends(get_auth_context)):
     """Ставка в фазе ожидания: списание Stars + регистрация в таблице раунда.
 
     Тело: { bet_amount: int, auto_cashout: float | None }.
@@ -1754,76 +1761,67 @@ async def rocket_bet(req: RocketBetRequest,
     """
     try:
         return await asyncio.to_thread(
-            _rocket_place_bet, ctx.user_id, ctx.username, ctx.photo_url,
+            rocket_place_bet, ctx.user_id, ctx.username, ctx.photo_url,
             req.bet_amount, req.auto_cashout,
         )
-    except RocketError as e:
-        raise HTTPException(status_code=400, detail=e.message)
-    except Exception as e:  # noqa: BLE001
-        print(f"[ROCKET BET ENDPOINT ERROR] {e}")
-        raise HTTPException(status_code=500, detail="Ошибка сервера при приёме ставки")
+    except RocketError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+    except Exception as exc:  # noqa: BLE001
+        rocket_log(f'[ROCKET BET ENDPOINT ERROR] {exc}')
+        raise HTTPException(status_code=500, detail="Ошибка сервера при ставке")
 
 
 @app.post("/api/rocket/cashout")
 @app.post("/rocket/cashout")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def rocket_cashout(current_user_id: int = Depends(get_current_user)):
+async def api_rocket_cashout(current_user_id: int = Depends(get_current_user)):
     """Забрать выигрыш: на баланс идёт int(bet_amount * текущий икс).
 
     Ответ: { status, cashed_out, win_multiplier, win_amount, new_balance }.
     """
     try:
-        return await asyncio.to_thread(_rocket_cashout, current_user_id)
-    except RocketError as e:
-        raise HTTPException(status_code=400, detail=e.message)
-    except Exception as e:  # noqa: BLE001
-        print(f"[ROCKET CASHOUT ENDPOINT ERROR] {e}")
+        return await asyncio.to_thread(rocket_cashout, current_user_id)
+    except RocketError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+    except Exception as exc:  # noqa: BLE001
+        rocket_log(f'[ROCKET CASHOUT ENDPOINT ERROR] {exc}')
         raise HTTPException(status_code=500, detail="Ошибка сервера при заборе выигрыша")
-
-
-@app.get("/api/rocket/state")
-@app.get("/rocket/state")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def rocket_state(current_user_id: int = Depends(get_current_user)):
-    """JSON-снапшот комнаты: первичная отрисовка и fallback, если SSE недоступен."""
-    return _rocket_state_payload()
 
 
 @app.get("/api/rocket/stream")
 @app.get("/rocket/stream")  # Алиас без префикса: nginx проксирует /api/* -> backend/*
-async def rocket_stream(request: Request,
-                        current_user_id: int = Depends(get_rocket_stream_user)):
+async def api_rocket_stream(request: Request,
+                            current_user_id: int = Depends(rocket_stream_user)):
     """Server-Sent Events: состояние комнаты всем клиентам каждые 50 мс.
 
-    Кадр формирует ОДИН игровой цикл (rocket_game_loop -> _rocket_publish),
-    а генератор лишь забирает готовый JSON из своей очереди: N подключений
+    Кадр формирует ОДИН игровой цикл (rocket_loop -> rocket_broadcast), а
+    генератор лишь забирает готовый JSON из своей очереди: N подключений
     стоят одного расчёта и не нагружают event loop (важно для Docker).
     """
     queue: asyncio.Queue = asyncio.Queue(maxsize=ROCKET_QUEUE_SIZE)
-    rocket_subscribers.add(queue)
-    _rocket_log(f'[ROCKET] SSE подключён user={current_user_id} '
-                f'(всего {len(rocket_subscribers)})')
+    ROCKET.subscribers.add(queue)
+    rocket_log(f'[ROCKET] SSE подключён user={current_user_id} '
+               f'(всего {len(ROCKET.subscribers)})')
 
     async def event_generator():
         try:
             # Первый кадр — сразу, чтобы UI не ждал такта цикла.
-            yield _rocket_sse_frame(_rocket_state_payload())
+            yield rocket_sse(ROCKET.snapshot())
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    payload = await asyncio.wait_for(
-                        queue.get(), timeout=ROCKET_STREAM_KEEPALIVE
-                    )
+                    frame = await asyncio.wait_for(
+                        queue.get(), timeout=ROCKET_STREAM_KEEPALIVE)
                 except asyncio.TimeoutError:
-                    # Комментарий-пинг: держит соединение живым через прокси.
-                    yield ': keep-alive\n\n'
+                    yield ': keep-alive\n\n'   # пинг через прокси
                     continue
-                yield _rocket_sse_frame(payload)
+                yield rocket_sse(frame)
         except asyncio.CancelledError:
             raise
         finally:
-            rocket_subscribers.discard(queue)
-            _rocket_log(f'[ROCKET] SSE отключён user={current_user_id} '
-                        f'(осталось {len(rocket_subscribers)})')
+            ROCKET.subscribers.discard(queue)
+            rocket_log(f'[ROCKET] SSE отключён user={current_user_id} '
+                       f'(осталось {len(ROCKET.subscribers)})')
 
     return StreamingResponse(
         event_generator(),
@@ -1831,7 +1829,7 @@ async def rocket_stream(request: Request,
         headers={
             'Cache-Control': 'no-cache, no-transform',
             'Connection': 'keep-alive',
-            'X-Accel-Buffering': 'no',  # nginx: не буферизовать этот ответ
+            'X-Accel-Buffering': 'no',   # nginx не должен буферизовать поток
         },
     )
 
@@ -1902,28 +1900,28 @@ async def on_startup():
     start_scheduler(bot)
     # Запускаем бота в отдельной задаче (не блокирует event loop FastAPI)
     asyncio.create_task(dp.start_polling(bot))
-    # Запускаем игровой цикл Crash (Crypto Rocket): waiting -> flying -> crashed
-    # и SSE-трансляция состояния комнаты каждые 50 мс всем подключённым клиентам.
-    global rocket_loop_task
-    rocket_loop_task = asyncio.create_task(rocket_game_loop())
+    # Запускаем игровой цикл Crash (Crypto Rocket): waiting -> flying -> crashed,
+    # он же рассылает SSE-кадры комнаты каждые 50 мс всем подключённым клиентам.
+    global ROCKET_TASK
+    ROCKET_TASK = asyncio.create_task(rocket_loop())
 
 
 @app.on_event("shutdown")
 async def on_shutdown():
-    """Корректно гасим APScheduler при остановке сервера.
+    """Корректно гасим APScheduler и игровой цикл Crash при остановке сервера.
 
     Используем async-вариант: APScheduler 3.11 применяет shutdown только
     после такта event loop, поэтому без await задачи планировщика могли бы
     не завершиться до закрытия loop (шумные ошибки в логах при деплое).
     """
-    global rocket_loop_task
-    # Гасим игровой цикл Crash: отменяем задачу и дожидаемся завершения, иначе
-    # при перезапуске контейнера в логах остаются «висящие» отменённые задачи.
-    if rocket_loop_task is not None:
-        rocket_loop_task.cancel()
+    global ROCKET_TASK
+    # Гасим цикл комнаты: отменяем задачу и дожидаемся завершения, иначе при
+    # перезапуске контейнера в логах остаются «висящие» отменённые задачи.
+    if ROCKET_TASK is not None:
+        ROCKET_TASK.cancel()
         try:
-            await rocket_loop_task
+            await ROCKET_TASK
         except asyncio.CancelledError:
             pass
-        rocket_loop_task = None
+        ROCKET_TASK = None
     await stop_scheduler_async()

@@ -1095,10 +1095,10 @@ function navigateTo(pageId) {
     const targetPage = document.getElementById(`page-${pageId}`);
     setActiveNavItem(pageId);
 
-    // Экран Crash (Crypto Rocket) держит SSE-поток и Canvas-анимацию только
-    // пока он открыт: на других экранах соединение закрывается, чтобы не жечь
-    // мобильный канал и сервер (см. rocketOnPageChange в модуле Rocket).
-    if (typeof rocketOnPageChange === 'function') rocketOnPageChange(pageId);
+    // Экран «Ракета» держит SSE-поток и Canvas-анимацию только пока открыт:
+    // на других экранах соединение закрывается, чтобы не жечь мобильный
+    // канал и сервер (см. rkOnPageChange в модуле CRYPTO ROCKET).
+    if (typeof rkOnPageChange === 'function') rkOnPageChange(pageId);
 
     const currentPage = document.querySelector('.app-page.active');
     if (!targetPage || targetPage === currentPage) {
@@ -3859,585 +3859,638 @@ if (document.readyState === 'loading') {
     initMines();
 }
 
-// ==========================================================
-// 🚀 CRYPTO ROCKET (Crash) — мультиплеерный азартный режим
+// ==========================================================================
+// 🚀 CRYPTO ROCKET (Crash) — мультиплеерный режим «Ракета»
 // Источник правды — бэкенд (main.py, раздел 4f):
-//   GET  /api/rocket/stream — SSE: состояние комнаты всем игрокам каждые 50 мс;
-//   GET  /api/rocket/state  — JSON-снапшот (первый кадр / fallback без SSE);
-//   POST /api/rocket/bet    — ставка в фазе ожидания (списание Stars);
-//   POST /api/rocket/cashout— зафиксировать выигрыш int(ставка * текущий икс).
-// Крашпоинт приходит ТОЛЬКО после взрыва, авто-кэшаут считает сервер, поэтому
-// ни подсмотреть секрет раунда, ни «дорисовать» себе выигрыш нельзя.
-// ==========================================================
+//   GET  /api/rocket/stream — SSE: кадр комнаты ВСЕМ клиентам каждые 50 мс;
+//   POST /api/rocket/bet    — ставка в фазе waiting (списание Stars);
+//   POST /api/rocket/cashout— зафиксировать выигрыш int(ставка * икс).
+// Крашпоинт приходит ТОЛЬКО после взрыва, авто-забор считает сервер —
+// поэтому ни подсмотреть секрет раунда, ни «дорисовать» выигрыш нельзя.
+// ==========================================================================
 
-const ROCKET_POLL_MS = 300;          // fallback-опрос, если SSE недоступен
-const ROCKET_MAX_SSE_ERRORS = 3;     // столько ошибок подряд -> polling
-const ROCKET_HISTORY_CHIPS = 10;     // сколько плашек истории показываем
-const ROCKET_PATH_WINDOW = 9.0;      // окно графика по времени (сек)
-const ROCKET_Y_SCALE = 25.0;         // верхняя граница оси икса (log-шкала)
-const ROCKET_FEED_LIFETIME = 2600;   // мс: сколько «летит» ник, забравший банк
-const ROCKET_COIN_COUNT = 22;        // монет в салюте при кэшауте
-const ROCKET_AUTO_KEY = 'onyx_rocket_auto';
-const ROCKET_AUTO_MULT_KEY = 'onyx_rocket_auto_mult';
-const ROCKET_BET_KEY = 'onyx_rocket_bet';
-const ROCKET_GROWTH = 0.15;          // та же кривая роста, что на бэкенде
+const RK_HISTORY_CHIPS = 10;      // сколько иксов в ленте истории
+const RK_TIME_WINDOW = 9;         // окно графика по времени полёта, сек
+const RK_Y_MAX = 50;              // верхняя граница оси икса (log-шкала)
+const RK_FEED_MS = 2600;          // сколько «висит» плашка кэшаута на Canvas
+const RK_COINS = 22;              // монет в салюте при заборе
+const RK_BET_KEY = 'onyx_rk_bet';
 
-let rocketState = null;              // последний снапшот комнаты с сервера
-let rocketPageActive = false;        // открыт ли экран «Краш»
-let rocketSource = null;             // EventSource (SSE)
-let rocketSseErrors = 0;             // серия ошибок SSE
-let rocketPollTimer = null;          // setInterval fallback-опроса
-let rocketMenuTimer = null;          // фоновый опрос для карточки на главной
-let rocketRafId = null;              // requestAnimationFrame канваса
-let rocketBetBusy = false;           // защита от двойного тапа «СДЕЛАТЬ СТАВКУ»
-let rocketCashBusy = false;          // защита от двойного тапа «ЗАБРАТЬ»
-let rocketPrevStatus = null;         // предыдущая фаза (детект переходов)
-let rocketPrevRound = -1;            // предыдущий номер раунда
-let rocketSeenFeed = new Set();      // id уже показанных кэшаутов раунда
-let rocketCurve = [];                // точки кривой полёта [{t, m}]
-let rocketTrail = [];                // искры шлейфа [{x, y, vx, vy, life, r}]
-let rocketFeedTexts = [];            // вылетающие ники [{text, kind, t0, x, y}]
-let rocketSmoothMult = 1.0;          // сглаженный икс для отрисовки (без рывков)
-let rocketCrashAt = 0;               // время взрыва (мс) — для волн взрыва
-let rocketBetsSignature = '';        // подпись таблицы ставок (перерисовка по факту)
-let rocketCanvas = null;
-let rocketCtx = null;
-let rocketStars = [];                // фоновая «звёздная пыль» сцены
-let rocketSize = { w: 0, h: 0, dpr: 1 };
-let rocketResizeBound = false;
+// --- состояние UI-стороны -------------------------------------------------
+let rkState = null;               // последний кадр комнаты с сервера
+let rkOpen = false;               // открыт ли сейчас экран «Ракета»
+let rkStream = null;              // EventSource
+let rkRetry = 0;                  // счётчик переподключений SSE
+let rkRetryTimer = 0;             // таймер переподключения
+let rkPrevStatus = '';            // предыдущая фаза (детект переходов)
+let rkPrevRound = -1;             // номер предыдущего раунда
+let rkPrevMult = 1;               // предыдущий икс (для пульсации)
+let rkWholeTick = 1;              // последний пройденный ЦЕЛЫЙ икс (гаптик)
+let rkBetBusy = false;            // защита от двойного тапа «СДЕЛАТЬ СТАВКУ»
+let rkCashBusy = false;           // защита от двойного тапа «ЗАБРАТЬ»
+let rkCurve = [];                 // точки траектории [{t, m}]
+let rkTrail = [];                 // искры шлейфа [{x, y, vx, vy, life, r}]
+let rkPops = [];                  // всплывающие плашки кэшаутов на Canvas
+let rkSeenFeed = new Set();       // id уже показанных кэшаутов раунда
+let rkCrashAt = 0;                // performance.now() момента взрыва
+let rkRaf = null;                 // requestAnimationFrame кадра
+let rkLastFrame = 0;              // время предыдущего кадра (для dt)
+let rkCanvas = null;
+let rkCtx = null;
+let rkBox = { w: 0, h: 0, dpr: 1 };
+let rkTip = { x: 40, y: 0, a: -0.8 };   // «голова» ракеты: точка и угол
+let rkListSig = '';               // подпись таблицы ставок (перерисовка по факту)
+let rkHistSig = '';               // подпись ленты истории
 
-function rocketMyId() {
+/** Telegram id текущего игрока (из initData на клиенте). */
+function rkMyId() {
     const tg = window.Telegram && window.Telegram.WebApp;
-    return String((tg && tg.initDataUnsafe && tg.initDataUnsafe.user
-        && tg.initDataUnsafe.user.id) || 123456789);
+    const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+    return String((user && user.id) || '');
 }
 
-/** Запись моей ставки в текущем раунде (или null). */
-function rocketOwnBet(state) {
-    const bets = (state && state.active_bets) || {};
-    return bets[rocketMyId()] || null;
+/** Моя ставка в текущем раунде или null. */
+function rkMyBet(state) {
+    const me = rkMyId();
+    return ((state && state.bets) || []).find(b => String(b.user_id) === me) || null;
 }
 
-// --- 1. Инициализация и слежение за открытым экраном -----------------------
-
-function rocketRestoreSettings() {
-    const betInput = document.getElementById('rocket-bet-input');
-    const autoInput = document.getElementById('rocket-auto-input');
-    const toggle = document.getElementById('rocket-auto-toggle');
-    try {
-        const savedBet = parseInt(localStorage.getItem(ROCKET_BET_KEY) || '', 10);
-        if (betInput && isFinite(savedBet) && savedBet > 0) betInput.value = String(savedBet);
-        const savedMult = parseFloat(localStorage.getItem(ROCKET_AUTO_MULT_KEY) || '');
-        if (autoInput && isFinite(savedMult)) autoInput.value = savedMult.toFixed(2);
-        const autoOn = localStorage.getItem(ROCKET_AUTO_KEY) === '1';
-        if (toggle) {
-            toggle.classList.toggle('on', autoOn);
-            toggle.setAttribute('aria-checked', autoOn ? 'true' : 'false');
-        }
-    } catch (e) { /* localStorage может быть недоступен */ }
+/** Уведомление игроку (переиспользуем тост ежедневной серии). */
+function rkToast(text) {
+    if (typeof showStreakToast === 'function') showStreakToast(text);
 }
 
-/** Вызывается из navigateTo: поток и анимация живут только на экране Crash. */
-function rocketOnPageChange(pageId) {
-    if (pageId === 'rocket') rocketActivate();
-    else rocketDeactivate();
-}
-
-function rocketActivate() {
-    rocketPageActive = true;
-    rocketStopMenuPoll();
-    rocketInitCanvas();
-    rocketStartCanvas();
-    rocketOpenStream();
-}
-
-function rocketDeactivate() {
-    if (!rocketPageActive && !rocketSource && !rocketPollTimer) return;
-    rocketPageActive = false;
-    rocketCloseStream();
-    rocketStopPolling();
-    rocketStopCanvas();
-    rocketStartMenuPoll();
-}
-
-// --- 2. Поток (SSE) + fallback на короткий polling -------------------------
-
-function rocketOpenStream() {
-    if (rocketSource || rocketPollTimer) return;
-    if (typeof window.EventSource !== 'function') {
-        rocketStartPolling();
+/** Вибрация 'error': в Telegram API есть и HapticFeedback, и Haptics. */
+function rkHapticError() {
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const haptic = (tg && (tg.HapticFeedback || tg.Haptics)) || null;
+    if (haptic && typeof haptic.notificationOccurred === 'function') {
+        haptic.notificationOccurred('error');
         return;
     }
-    // Native EventSource не умеет заголовки, поэтому подписанный initData
-    // уходит в query — на бэкенде его проверяет тот же HMAC-валидатор.
-    const url = '/api/rocket/stream?init_data=' + encodeURIComponent(getInitData());
+    if (typeof streakHaptic === 'function') streakHaptic('error');
+}
+
+/** Обновляет баланс в шапке после списания/выплаты. */
+function rkSetBalance(balance) {
+    if (typeof balance !== 'number' || !isFinite(balance)) return;
+    currentStars = normalizeStars(balance);
+    try { localStorage.setItem('onyx_stars', String(currentStars)); } catch (e) { /* нет доступа */ }
+    if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
+}
+
+// ==========================================================================
+// 1. Поток SSE: единственный источник правды, 20 кадров в секунду
+// ==========================================================================
+
+/** URL потока с initData в query: нативный EventSource не умеет заголовки. */
+function rkStreamUrl() {
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const raw = (tg && tg.initData) || '';
+    return raw ? '/api/rocket/stream?init_data=' + encodeURIComponent(raw) : null;
+}
+
+function rkConnect() {
+    if (rkStream || rkRetryTimer) return;
+    const url = rkStreamUrl();
+    if (!url) return;                 // вне Telegram поток авторизовать нечем
     let source;
     try {
         source = new EventSource(url);
     } catch (e) {
-        rocketStartPolling();
+        rkScheduleReconnect();
         return;
     }
-    rocketSource = source;
-    source.onopen = function () { rocketSseErrors = 0; };
-    source.onmessage = function (event) {
-        rocketSseErrors = 0;
-        let payload = null;
-        try { payload = JSON.parse(event.data); } catch (e) { return; }
-        rocketApplyState(payload);
+    rkStream = source;
+    source.onopen = () => { rkRetry = 0; };
+    source.onmessage = (event) => {
+        rkRetry = 0;
+        let frame;
+        try { frame = JSON.parse(event.data); } catch (e) { return; }
+        rkApply(frame);
     };
-    source.onerror = function () {
-        // EventSource переподключается сам; после серии неудач уходим в polling,
-        // чтобы игра не «замерла» на слабом мобильном канале.
-        if (rocketSource !== source) return;
-        rocketSseErrors += 1;
-        if (rocketSseErrors >= ROCKET_MAX_SSE_ERRORS) {
-            rocketCloseStream();
-            if (rocketPageActive) rocketStartPolling();
-        }
+    source.onerror = () => {
+        // Через прокси штатный авто-реконнект EventSource ненадёжен, поэтому
+        // рвём соединение и поднимаем новое с нарастающей паузой.
+        try { source.close(); } catch (e) { /* уже закрыт */ }
+        rkStream = null;
+        rkScheduleReconnect();
     };
 }
 
-function rocketCloseStream() {
-    if (rocketSource) {
-        try { rocketSource.close(); } catch (e) { /* уже закрыт */ }
-        rocketSource = null;
+function rkScheduleReconnect() {
+    if (rkRetryTimer) return;
+    const delay = Math.min(8000, 1000 * Math.pow(1.7, rkRetry++));
+    rkRetryTimer = setTimeout(() => {
+        rkRetryTimer = 0;
+        if (rkOpen) rkConnect();
+    }, delay);
+}
+
+function rkDisconnect() {
+    if (rkRetryTimer) { clearTimeout(rkRetryTimer); rkRetryTimer = 0; }
+    if (rkStream) {
+        try { rkStream.close(); } catch (e) { /* уже закрыт */ }
+        rkStream = null;
     }
 }
 
-function rocketStartPolling() {
-    if (rocketPollTimer) return;
-    rocketFetchState();
-    rocketPollTimer = setInterval(rocketFetchState, ROCKET_POLL_MS);
+/** Вызывается из navigateTo: поток и анимация живут только на экране «Ракета». */
+function rkOnPageChange(pageId) {
+    if (pageId === 'rocket') rkActivate(); else rkDeactivate();
 }
 
-function rocketStopPolling() {
-    if (rocketPollTimer) clearInterval(rocketPollTimer);
-    rocketPollTimer = null;
+function rkActivate() {
+    if (rkOpen) return;
+    rkOpen = true;
+    rkConnect();
+    rkStartCanvas();
 }
 
-// Пока экран закрыт, карточка на главной остаётся «живой» (редкий опрос).
-function rocketStartMenuPoll() {
-    if (rocketMenuTimer) return;
-    rocketMenuTimer = setInterval(rocketFetchState, 5000);
+function rkDeactivate() {
+    if (!rkOpen) return;
+    rkOpen = false;
+    rkDisconnect();
+    rkStopCanvas();
 }
 
-function rocketStopMenuPoll() {
-    if (rocketMenuTimer) clearInterval(rocketMenuTimer);
-    rocketMenuTimer = null;
-}
+// ==========================================================================
+// 2. Применение кадра: фазы, эффекты и перерисовка UI
+// ==========================================================================
 
-async function rocketFetchState() {
-    try {
-        const data = await apiFetch('/api/rocket/state', { method: 'GET' });
-        if (data && data.status) rocketApplyState(data);
-    } catch (e) {
-        console.warn('[ROCKET] state недоступен:', e);
-    }
-}
-
-// --- 3. Применение состояния: фазы, эффекты и перерисовка UI ---------------
-
-let rocketLastMultiplier = 1.0;   // для пульсации счётчика при росте
-let rocketLastWholeTick = 1;      // последний пройденный ЦЕЛЫЙ икс (гаптик раз в 1.0x)
-
-/** Главный вход: сюда приходит каждый кадр состояния (20 раз в секунду). */
-function rocketApplyState(state) {
+/** Главный вход: сюда приходит каждый кадр комнаты (20 раз в секунду). */
+function rkApply(state) {
     if (!state || !state.status) return;
-    const status = state.status;
     const roundId = Number(state.round_id || 0);
-    const mult = Number(state.current_multiplier || 1) || 1;
 
-    if (roundId !== rocketPrevRound) {
-        // Новый раунд: чистим визуальные артефакты предыдущего.
-        rocketPrevRound = roundId;
-        rocketCurve = [];
-        rocketTrail = [];
-        rocketFeedTexts = [];
-        rocketSeenFeed = new Set();
-        rocketSmoothMult = 1.0;
-        rocketLastMultiplier = 1.0;
-        rocketLastWholeTick = 1;   // вибрация по целым иксам — заново каждый раунд
-        rocketCrashAt = 0;
+    if (roundId !== rkPrevRound) {      // новый раунд — чистим визуальные хвосты
+        rkPrevRound = roundId;
+        rkCurve = [];
+        rkTrail = [];
+        rkPops = [];
+        rkSeenFeed = new Set();
+        rkPrevMult = 1;
+        rkWholeTick = 1;                // гаптик по целым иксам — заново
+        rkCrashAt = 0;
     }
-    rocketState = state;
+    rkState = state;
 
-    // Переходы фаз — сюда вешаются «сочные» эффекты (тряска, монеты, вибрация).
-    if (status !== rocketPrevStatus) {
-        if (status === 'flying') rocketPhaseFlightStart();
-        else if (status === 'crashed') rocketPhaseCrash(state);
-        else if (status === 'waiting') rocketPhaseWaiting();
-        rocketPrevStatus = status;
+    // Переходы фаз — здесь висят «сочные» эффекты (взрыв, тряска, вибрация).
+    if (state.status !== rkPrevStatus) {
+        if (state.status === 'flying') rkOnLift();
+        else if (state.status === 'crashed') rkOnCrash(state);
+        else rkOnIdle();
+        rkPrevStatus = state.status;
     }
 
-    if (status === 'flying') {
-        rocketPushCurvePoint(Number(state.flight_elapsed || 0), mult);
-    } else if (status === 'crashed' && state.crash_point != null) {
-        const last = rocketCurve[rocketCurve.length - 1];
-        rocketPushCurvePoint((last ? last.t : 0) + 0.05, Number(state.crash_point));
+    if (state.status === 'flying') {
+        rkPushPoint(Number(state.time_left || 0), Number(state.multiplier) || 1);
     }
-
-    rocketRenderMultiplier(state, status, mult);
-    rocketRenderStage(status, state);
-    rocketRenderHistory(state);
-    rocketRenderBets(state);
-    rocketRenderAction(status, state);
-    rocketRenderCard(state);
-    rocketSyncFeed(state);
+    rkRenderMult(state);
+    rkRenderHud(state);
+    rkRenderHistory(state);
+    rkRenderBets(state);
+    rkRenderButton(state);
+    rkRenderCard(state);
+    rkSyncFeed(state);
 }
 
-// Точка кривой: t — секунды полёта (сервер присылает flight_elapsed), m — икс.
-function rocketPushCurvePoint(t, m) {
+/** Точка траектории: t — секунды полёта, m — икс (дубли отсекаем). */
+function rkPushPoint(t, m) {
     if (!isFinite(t) || !isFinite(m)) return;
-    const last = rocketCurve[rocketCurve.length - 1];
+    const last = rkCurve[rkCurve.length - 1];
     if (last && Math.abs(last.t - t) < 0.015) return;
-    rocketCurve.push({ t: t, m: m });
-    if (rocketCurve.length > 480) rocketCurve.splice(0, rocketCurve.length - 480);
+    rkCurve.push({ t: t, m: m });
+    if (rkCurve.length > 600) rkCurve.splice(0, rkCurve.length - 600);
 }
 
-// --- 3.1 Крупный счётчик и фаза сцены -------------------------------------
+function rkOnLift() {
+    rkTrail = [];
+    rkPops = [];
+    rkCrashAt = 0;
+    triggerHaptic('light');
+}
 
-function rocketRenderMultiplier(state, status, mult) {
-    const el = document.getElementById('rocket-multiplier');
+function rkOnIdle() {
+    rkTrail = [];
+    rkPops = [];
+    rkCrashAt = 0;
+}
+
+/** Взрыв: тряска экрана + красная вспышка + вибрация 'error'. */
+function rkOnCrash(state) {
+    rkCrashAt = performance.now();
+    const stage = document.getElementById('rocket-stage');
+    if (stage) {
+        stage.classList.remove('shake');
+        void stage.offsetWidth;          // рестарт CSS-анимации через reflow
+        stage.classList.add('shake');
+        setTimeout(() => stage.classList.remove('shake'), 620);
+    }
+    const flash = document.getElementById('rocket-flash');
+    if (flash) {
+        flash.classList.remove('on');
+        void flash.offsetWidth;
+        flash.classList.add('on');
+    }
+    rkHapticError();
+    const mine = rkMyBet(state);
+    if (mine && !mine.cashed_out) {
+        rkToast('💥 ПАДЕНИЕ на x' + Number(state.crash_point || 1).toFixed(2)
+            + ' — ставка сгорела');
+    }
+}
+
+// ==========================================================================
+// 3. HUD: крупный счётчик икса, фаза, таймер
+// ==========================================================================
+
+function rkRenderMult(state) {
+    const el = document.getElementById('rocket-mult');
     if (!el) return;
-    const own = rocketOwnBet(state);
-    const display = (status === 'crashed' && state.crash_point != null)
-        ? Number(state.crash_point) : mult;
-    const text = display.toFixed(2) + 'x';
+    const value = state.status === 'crashed' && state.crash_point != null
+        ? Number(state.crash_point) : Number(state.multiplier) || 1;
+    const text = value.toFixed(2) + 'x';
 
     if (el.textContent !== text) {
         el.textContent = text;
-        if (display > rocketLastMultiplier) {
-            // Пульсация на каждом шаге роста (класс переставляется принудительно).
-            el.classList.remove('growing');
+        if (value > rkPrevMult) {
+            el.classList.remove('beat');
             void el.offsetWidth;
-            el.classList.add('growing');
-            // Тактильный отклик на каждом ПРОЙДЕННОМ целом иксе (1x, 2x, 3x...):
-            // на 20 кадрах/сек вибрировать нельзя, иначе телефон «гремит».
-            const whole = Math.floor(display);
-            if (whole > rocketLastWholeTick) {
-                rocketLastWholeTick = whole;
+            el.classList.add('beat');   // пульс счётчика на шаге роста
+            // Гаптик раз в ПРОЙДЕННЫЙ целый икс: на 20 кадрах/сек вибрировать
+            // нельзя — телефон «гремит» непрерывно.
+            const whole = Math.floor(value);
+            if (whole > rkWholeTick) {
+                rkWholeTick = whole;
                 triggerHaptic('light');
             }
         }
     }
-    rocketLastMultiplier = display;
-    el.classList.toggle('cashed', !!(own && own.cashed_out) && status !== 'crashed');
-    el.classList.toggle('crashed', status === 'crashed');
+    rkPrevMult = value;
+
+    const mine = rkMyBet(state);
+    el.classList.toggle('dead', state.status === 'crashed');
+    el.classList.toggle('won', !!mine && !!mine.cashed_out);
+    el.classList.toggle('up', state.status === 'flying');
 }
 
-function rocketRenderStage(status, state) {
-    const stage = document.getElementById('rocket-stage');
-    const statusEl = document.getElementById('rocket-status');
-    const timerEl = document.getElementById('rocket-timer');
-    if (stage) stage.classList.toggle('rocket-stage-crashed', status === 'crashed');
-    if (statusEl) {
-        statusEl.textContent = status === 'waiting' ? 'ОЖИДАНИЕ СТАРТА'
-            : (status === 'flying' ? 'РАКЕТА В ПОЛЁТЕ' : 'ВЗРЫВ!');
+function rkRenderHud(state) {
+    const phase = document.getElementById('rocket-phase');
+    const sub = document.getElementById('rocket-sub');
+    if (phase) {
+        phase.textContent = state.status === 'waiting' ? 'СЛЕДУЮЩИЙ РАУНД'
+            : (state.status === 'flying' ? 'ПОЛЁТ' : 'RUG PULL');
     }
-    if (!timerEl) return;
-    if (status === 'waiting') {
-        const left = Math.max(0, Number(state.time_left_to_start || 0));
-        timerEl.textContent = 'СТАРТ ЧЕРЕЗ ' + left.toFixed(1) + ' С';
-        timerEl.classList.toggle('danger', left <= 2.0);
-    } else if (status === 'flying') {
-        timerEl.textContent = '+' + Number(state.flight_elapsed || 0).toFixed(1) + ' С';
-        timerEl.classList.remove('danger');
+    if (!sub) return;
+    if (state.status === 'waiting') {
+        const left = Math.max(0, Number(state.time_left) || 0);
+        sub.textContent = 'ВЗЛЁТ ЧЕРЕЗ ' + left.toFixed(1) + 's';
+        sub.classList.toggle('warn', left <= 2);
+    } else if (state.status === 'flying') {
+        sub.textContent = 'ВЫСОТА ' + Number(state.time_left || 0).toFixed(1) + 's';
+        sub.classList.remove('warn');
     } else {
-        timerEl.textContent = 'НОВЫЙ РАУНД СКОРО';
-        timerEl.classList.remove('danger');
+        sub.textContent = 'ПАДЕНИЕ НА x' + Number(state.crash_point || 1).toFixed(2);
+        sub.classList.remove('warn');
     }
 }
 
-// Плашки истории: золото >10x (приоритет), зелёный >=2x, красный <1.5x.
-function rocketChipClass(value) {
+// ==========================================================================
+// 4. Лента истории и live-таблица ставок
+// ==========================================================================
+
+/** Класс плашки истории: золото >=10x, изумруд >=2x, красный <1.5x. */
+function rkChipClass(value) {
     const v = Number(value) || 0;
-    if (v >= 10) return 'chip-gold';
-    if (v >= 2) return 'chip-green';
-    if (v < 1.5) return 'chip-red';
+    if (v >= 10) return 'jack';
+    if (v >= 2) return 'hot';
+    if (v < 1.5) return 'cold';
     return '';
 }
 
-function rocketRenderHistory(state) {
+function rkRenderHistory(state) {
     const box = document.getElementById('rocket-history');
     if (!box) return;
-    const values = (state.history || []).slice(-ROCKET_HISTORY_CHIPS).reverse();
-    const signature = values.join(',');
-    if (box.dataset.signature === signature) return;
-    box.dataset.signature = signature;
-    box.innerHTML = '';
-    values.forEach(function (value) {
+    const values = (state.history || []).slice(-RK_HISTORY_CHIPS).reverse();
+    const sig = values.join(',');
+    if (sig === rkHistSig) return;   // перерисовка только при реальном изменении
+    rkHistSig = sig;
+    box.textContent = '';
+    values.forEach(value => {
         const chip = document.createElement('span');
-        chip.className = 'rocket-chip ' + rocketChipClass(value);
+        chip.className = 'rocket-hist ' + rkChipClass(value);
         chip.textContent = Number(value).toFixed(2) + 'x';
         box.appendChild(chip);
     });
 }
 
-// --- 3.2 Live-таблица ставок всех игроков раунда ---------------------------
+function rkRenderBets(state) {
+    const list = document.getElementById('rocket-live-list');
+    const counter = document.getElementById('rocket-live-count');
+    if (!list) return;
+    const bets = state.bets || [];
+    if (counter) counter.textContent = String(bets.length);
+    // 20 кадров в секунду не должны пересобирать DOM: подпись отсекает
+    // перерисовку до реального изменения состава/статусов ставок.
+    const sig = state.status + '|' + bets.map(b =>
+        b.user_id + ':' + (b.cashed_out ? 'c' + b.win_multiplier : 'i')
+        + ':' + b.bet_amount).join(';');
+    if (sig === rkListSig) return;
+    rkListSig = sig;
 
-function rocketRenderBets(state) {
-    const box = document.getElementById('rocket-bets');
-    const counter = document.getElementById('rocket-bets-count');
-    if (!box) return;
-    const bets = state.active_bets || {};
-    const ids = Object.keys(bets);
-    const status = state.status;
-    const myId = rocketMyId();
-
-    if (counter) {
-        counter.textContent = ids.length + (ids.length === 1 ? ' игрок' : ' игроков');
-    }
-    // Подпись: DOM пересобирается только при РЕАЛЬНОМ изменении (20 кадров в
-    // секунду не должны перерисовывать строки и сбрасывать скролл таблицы).
-    const signature = status + '|' + ids.map(function (id) {
-        const entry = bets[id] || {};
-        return id + ':' + (entry.cashed_out ? 'c' + entry.win_multiplier : 'i')
-            + ':' + entry.bet_amount;
-    }).join(';');
-    if (signature === rocketBetsSignature) return;
-    rocketBetsSignature = signature;
-
-    box.innerHTML = '';
-    if (!ids.length) {
+    list.textContent = '';
+    if (!bets.length) {
         const empty = document.createElement('div');
-        empty.className = 'rocket-bets-empty';
-        empty.textContent = status === 'waiting'
-            ? 'Ставок пока нет — будь первым!'
-            : 'В этом раунде никто не рискнул.';
-        box.appendChild(empty);
+        empty.className = 'rocket-live-empty';
+        empty.textContent = state.status === 'waiting'
+            ? 'Пока никто не поставил — будь первым!' : 'В этом раунде никто не рискнул';
+        list.appendChild(empty);
         return;
     }
-    ids.forEach(function (id) {
-        const entry = bets[id] || {};
-        const cashed = !!entry.cashed_out;
-        const lost = !cashed && status === 'crashed';
-        const row = document.createElement('div');
-        row.className = 'rocket-bet-row';
-        if (cashed) row.classList.add('won');
-        else if (lost) row.classList.add('lost');
-        if (id === myId) row.classList.add('me');
 
-        const avatar = document.createElement('div');
-        avatar.className = 'rocket-bet-avatar';
-        if (entry.photo_url) {
+    const me = rkMyId();
+    bets.forEach(bet => {
+        const row = document.createElement('div');
+        row.className = 'rocket-bet' + (String(bet.user_id) === me ? ' me' : '');
+
+        const av = document.createElement('div');
+        av.className = 'rocket-bet-av';
+        if (bet.photo_url) {
             const img = document.createElement('img');
-            img.src = entry.photo_url;
+            img.src = bet.photo_url;
             img.alt = '';
-            img.onerror = function () { avatar.textContent = '👤'; };
-            avatar.appendChild(img);
+            img.onerror = () => { av.textContent = '👤'; };
+            av.appendChild(img);
         } else {
-            avatar.textContent = id === myId ? '😎' : '👤';
+            av.textContent = String(bet.user_id) === me ? '😎' : '👤';
         }
 
         const name = document.createElement('div');
         name.className = 'rocket-bet-name';
-        name.textContent = (entry.username || ('user' + id)) + (id === myId ? ' (вы)' : '');
+        name.textContent = (bet.username || ('user' + bet.user_id))
+            + (String(bet.user_id) === me ? ' (вы)' : '');
 
-        const stake = document.createElement('div');
-        stake.className = 'rocket-bet-stake';
-        stake.textContent = formatStars(entry.bet_amount) + ' ⭐';
+        const sum = document.createElement('div');
+        sum.className = 'rocket-bet-sum';
+        sum.textContent = formatStars(bet.bet_amount) + ' ⭐';
 
-        const badge = document.createElement('div');
-        badge.className = 'rocket-bet-badge';
-        if (cashed) {
-            badge.classList.add('won');
-            badge.textContent = 'ЗАБРАЛ x' + Number(entry.win_multiplier || 1).toFixed(2)
-                + ' +' + formatStars(entry.win_amount) + ' ⭐';
-        } else if (lost) {
-            badge.classList.add('lost');
-            badge.textContent = 'СГОРЕЛ';
+        const tag = document.createElement('div');
+        if (bet.cashed_out) {
+            tag.className = 'rocket-bet-tag won';
+            tag.textContent = '+' + formatStars(bet.win_amount);
+        } else if (state.status === 'crashed') {
+            tag.className = 'rocket-bet-tag lost';
+            tag.textContent = 'СГОРЕЛ';
         } else {
-            badge.classList.add('in-game');
-            badge.textContent = 'В ИГРЕ';
+            tag.textContent = 'В ИГРЕ';
         }
 
-        row.appendChild(avatar);
+        row.appendChild(av);
         row.appendChild(name);
-        row.appendChild(stake);
-        row.appendChild(badge);
-        box.appendChild(row);
+        row.appendChild(sum);
+        row.appendChild(tag);
+        list.appendChild(row);
     });
 }
 
-// --- 3.3 Кнопка действия и подсказка --------------------------------------
+/** Подпись карточки режима на главном экране. */
+function rkRenderCard(state) {
+    const sub = document.getElementById('rocket-card-sub');
+    if (!sub) return;
+    if (state.status === 'flying') {
+        sub.textContent = 'Сейчас x' + Number(state.multiplier || 1).toFixed(2);
+    } else if (state.status === 'crashed') {
+        sub.textContent = 'Упало на x' + Number(state.crash_point || 1).toFixed(2);
+    } else {
+        sub.textContent = 'Взлёт через '
+            + Math.max(0, Number(state.time_left) || 0).toFixed(1) + ' с';
+    }
+}
 
-function rocketBetValue() {
+/** Новые записи live-фида превращаем в «вылетающие» плашки на графике. */
+function rkSyncFeed(state) {
+    const me = rkMyId();
+    (state.live_feed || []).forEach(item => {
+        const id = Number(item.id || 0);
+        if (!id || rkSeenFeed.has(id)) return;
+        rkSeenFeed.add(id);
+        const mine = String(item.user_id) === me;
+        rkPops.push({
+            text: (mine ? '🎉 ' : '🔥 ') + (item.username || 'player')
+                + ' забрал x' + Number(item.multiplier || 1).toFixed(2)
+                + ' (+' + formatStars(item.win_amount) + ' ⭐)'
+                + (item.auto ? ' · авто' : ''),
+            mine: mine,
+            auto: !!item.auto,
+            t0: performance.now(),
+            x: (rkBox.w || 320) * (0.24 + Math.random() * 0.22),
+            y: (rkBox.h || 232) * (0.34 + Math.random() * 0.22),
+        });
+        if (rkPops.length > 14) rkPops.shift();
+    });
+}
+
+// ==========================================================================
+// 5. Управление: пресеты ставки, авто-забор и главная кнопка
+// ==========================================================================
+
+/** Текущая ставка из инпута (1..100000). */
+function rkBetValue() {
     const input = document.getElementById('rocket-bet-input');
     const value = parseInt((input && input.value) || '', 10);
     return (isFinite(value) && value > 0) ? value : 50;
 }
 
-function rocketRenderAction(status, state) {
-    const btn = document.getElementById('rocket-action-btn');
-    const own = rocketOwnBet(state);
-    const mult = Number(state.current_multiplier || 1) || 1;
-    const betValue = own ? Number(own.bet_amount || 0) : rocketBetValue();
-    const winNow = Math.floor(betValue * mult);
-    const crash = Number(state.crash_point || mult).toFixed(2);
+/** Цель авто-забора или null, если поле пустое/некорректное. */
+function rkAutoValue() {
+    const input = document.getElementById('rocket-auto-input');
+    const value = parseFloat((input && input.value) || '');
+    if (!isFinite(value)) return null;
+    // Округляем ВВЕРХ (ceil), как на сервере: round() уводил бы 2.005 в 2.00,
+    // и игрок получил бы авто-забор ниже заказанного.
+    return Math.min(1000, Math.max(1.01, Math.ceil(value * 100) / 100));
+}
 
-    let cls = 'rocket-action';
-    let text = '';
-    let disabled = true;
-    if (status === 'waiting') {
-        if (own) {
-            cls += ' rocket-action-done';
-            text = 'СТАВКА ' + formatStars(own.bet_amount) + ' ⭐ ПРИНЯТА ✔';
+/**
+ * Быстрые кнопки +50/+100/+500/MAX.
+ * delta > 0 — прибавить к текущей ставке, delta === 0 — вся доступная сумма.
+ */
+function rkQuickBet(delta) {
+    const input = document.getElementById('rocket-bet-input');
+    if (!input || input.disabled) return;
+    let value = (delta === 0)
+        ? normalizeStars(currentStars)                       // MAX: весь баланс
+        : rkBetValue() + delta;
+    value = Math.max(1, Math.min(100000, Math.floor(value) || 1));
+    input.value = String(value);
+    rkSaveBet(value);
+    triggerHaptic('light');
+    if (rkState) rkRenderButton(rkState);
+}
+
+function rkSaveBet(value) {
+    try { localStorage.setItem(RK_BET_KEY, String(value)); } catch (e) { /* нет доступа */ }
+}
+
+/** Главная кнопка: «СДЕЛАТЬ СТАВКУ» / «ЗАБРАТЬ» / «РАКЕТА УПАЛА». */
+function rkRenderButton(state) {
+    const btn = document.getElementById('rocket-main-btn');
+    const tip = document.getElementById('rocket-tip');
+    if (!btn) return;
+    const mine = rkMyBet(state);
+    const mult = Number(state.multiplier) || 1;
+    const stake = mine ? Number(mine.bet_amount || 0) : rkBetValue();
+    const payout = Math.floor(stake * mult);
+
+    let cls = 'rocket-main-btn';
+    let text = 'СДЕЛАТЬ СТАВКУ';
+    let disabled = false;
+
+    if (state.status === 'waiting') {
+        if (mine) {
+            cls += ' is-wait';
+            text = 'СТАВКА ' + formatStars(mine.bet_amount) + ' ⭐ ПРИНЯТА';
+            disabled = true;
         } else {
-            cls += ' rocket-action-bet';
-            text = 'СДЕЛАТЬ СТАВКУ [' + formatStars(betValue) + '] STARS';
-            disabled = false;
+            cls += ' is-bet';
+            text = 'СДЕЛАТЬ СТАВКУ · ' + formatStars(stake) + ' ⭐';
         }
-    } else if (status === 'flying') {
-        if (own && !own.cashed_out) {
-            cls += ' rocket-action-cashout';
-            text = 'ЗАБРАТЬ [' + formatStars(winNow) + '] STARS';
-            disabled = false;
-        } else if (own) {
-            cls += ' rocket-action-done';
-            text = 'ЗАБРАНО x' + Number(own.win_multiplier || 1).toFixed(2)
-                + ' → +' + formatStars(own.win_amount) + ' ⭐';
+    } else if (state.status === 'flying') {
+        if (mine && !mine.cashed_out) {
+            cls += ' is-cashout';
+            text = 'ЗАБРАТЬ ' + formatStars(payout) + ' ⭐';
+        } else if (mine) {
+            cls += ' is-done';
+            text = 'ЗАБРАНО x' + Number(mine.win_multiplier || 1).toFixed(2)
+                + ' · +' + formatStars(mine.win_amount) + ' ⭐';
+            disabled = true;
         } else {
-            cls += ' rocket-action-done';
-            text = 'РАУНД ИДЁТ — ЖДИ СЛЕДУЮЩИЙ';
+            cls += ' is-wait';
+            text = 'ЖДИ СЛЕДУЮЩИЙ РАУНД';
+            disabled = true;
         }
-    } else if (own && !own.cashed_out) {
-        cls += ' rocket-action-crashed';
-        text = '💥 СГОРЕЛО — СТАВКА ПОТЕРЯНА';
-    } else if (own) {
-        cls += ' rocket-action-done';
-        text = 'ВЫИГРЫШ +' + formatStars(own.win_amount) + ' ⭐ ЗАЧИСЛЕН';
+    } else if (mine && !mine.cashed_out) {
+        cls += ' is-dead';
+        text = 'РАКЕТА УПАЛА';
+        disabled = true;
+    } else if (mine) {
+        cls += ' is-done';
+        text = 'ВЫИГРЫШ +' + formatStars(mine.win_amount) + ' ⭐';
+        disabled = true;
     } else {
-        cls += ' rocket-action-crashed';
-        text = '💥 ВЗРЫВ НА x' + crash;
+        cls += ' is-dead';
+        text = 'РАКЕТА УПАЛА НА x' + Number(state.crash_point || 1).toFixed(2);
+        disabled = true;
     }
 
-    if (btn) {
-        if (btn.className !== cls) btn.className = cls;
-        if (btn.textContent !== text) btn.textContent = text;
-        btn.disabled = disabled;
-    }
+    if (btn.className !== cls) btn.className = cls;
+    if (btn.textContent !== text) btn.textContent = text;
+    btn.disabled = disabled;
 
-    // Поля ставки живут только в окне приёма ставок.
-    const locked = status !== 'waiting' || !!own;
-    ['rocket-bet-input', 'rocket-auto-input', 'rocket-auto-toggle'].forEach(function (id) {
+    // Поля ставки живут только в окне приёма (и пока ставки ещё нет).
+    const locked = state.status !== 'waiting' || !!mine;
+    ['rocket-bet-input', 'rocket-auto-input'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.disabled = locked;
     });
-    document.querySelectorAll('.rocket-preset').forEach(function (el) { el.disabled = locked; });
+    document.querySelectorAll('.rocket-chip-btn').forEach(el => { el.disabled = locked; });
 
-    const hint = document.getElementById('rocket-hint');
-    if (!hint) return;
-    if (status === 'waiting' && !own) {
-        hint.textContent = 'Ставка принимается '
-            + Number(state.time_left_to_start || 0).toFixed(1)
-            + ' с. Авто-кэш заберёт выигрыш сам.';
-    } else if (status === 'waiting') {
-        hint.textContent = 'Ставка принята. Ждём старт ракеты…';
-    } else if (status === 'flying' && own && !own.cashed_out) {
-        hint.textContent = 'Икс растёт: ' + mult.toFixed(2) + 'x. Забирай до взрыва!';
-    } else if (status === 'flying' && own) {
-        hint.textContent = 'Выигрыш зафиксирован. Раунд продолжается для других игроков.';
-    } else if (status === 'flying') {
-        hint.textContent = 'Следующий приём ставок — сразу после взрыва.';
-    } else if (own && own.cashed_out) {
-        hint.textContent = 'Взрыв на x' + crash + '. Ты успел забрать!';
-    } else if (own) {
-        hint.textContent = 'Взрыв на x' + crash + '. Ставка сгорела — попробуй снова.';
+    if (!tip) return;
+    if (state.status === 'waiting' && !mine) {
+        tip.textContent = 'Ставка принимается ещё '
+            + Math.max(0, Number(state.time_left) || 0).toFixed(1)
+            + ' с. Авто-забор сработает сам.';
+    } else if (state.status === 'waiting') {
+        tip.textContent = 'Ставка в игре. Ждём взлёта…';
+    } else if (state.status === 'flying' && mine && !mine.cashed_out) {
+        tip.textContent = 'Икс растёт: ' + mult.toFixed(2)
+            + 'x. Забирай, пока ракета летит!';
+    } else if (state.status === 'flying' && mine) {
+        tip.textContent = 'Выигрыш зафиксирован — раунд идёт для остальных.';
+    } else if (state.status === 'flying') {
+        tip.textContent = 'Ставки следующего раунда — сразу после падения.';
+    } else if (mine && mine.cashed_out) {
+        tip.textContent = 'Падение на x' + Number(state.crash_point || 1).toFixed(2)
+            + '. Ты успел забрать!';
+    } else if (mine) {
+        tip.textContent = 'Падение на x' + Number(state.crash_point || 1).toFixed(2)
+            + '. Ставка сгорела — попробуй в следующем раунде.';
     } else {
-        hint.textContent = 'Новый раунд начнётся через пару секунд.';
+        tip.textContent = 'Новый раунд начнётся через пару секунд.';
     }
 }
 
-// --- 3.4 Карточка режима на главной и live-фид кэшаутов -------------------
-
-function rocketRenderCard(state) {
-    const sub = document.getElementById('rocket-card-sub');
-    if (!sub) return;
-    const status = state.status;
-    const history = state.history || [];
-    const last = history.length
-        ? Number(history[history.length - 1]).toFixed(2) + 'x' : '—';
-    if (status === 'waiting') {
-        sub.textContent = 'Приём ставок · старт через '
-            + Number(state.time_left_to_start || 0).toFixed(1) + ' с';
-    } else if (status === 'flying') {
-        sub.textContent = '🚀 ' + Number(state.current_multiplier || 1).toFixed(2)
-            + 'x — ракета в полёте';
-    } else {
-        sub.textContent = '💥 Взрыв на x' + Number(state.crash_point || 1).toFixed(2)
-            + ' · до этого ' + last;
-    }
+/** Единая точка входа кнопки: ставка или забор — по текущей фазе. */
+function rocketAction() {
+    if (!rkState) return null;
+    const mine = rkMyBet(rkState);
+    if (rkState.status === 'waiting' && !mine) return rkPlaceBet();
+    if (rkState.status === 'flying' && mine && !mine.cashed_out) return rkCashout();
+    return null;
 }
 
-function rocketSpawnFeedText(text, kind) {
-    const width = rocketSize.w || 320;
-    const height = rocketSize.h || 220;
-    rocketFeedTexts.push({
-        text: text,
-        kind: kind,
-        t0: performance.now(),
-        x: width * (0.26 + Math.random() * 0.2),
-        y: height * (0.32 + Math.random() * 0.24),
-    });
-    if (rocketFeedTexts.length > 14) rocketFeedTexts.shift();
-}
-
-/** Новые записи live-фида превращаем в «вылетающие» надписи на графике. */
-function rocketSyncFeed(state) {
-    const feed = state.live_feed || [];
-    feed.forEach(function (item) {
-        const id = Number(item.id || 0);
-        if (!id || rocketSeenFeed.has(id)) return;
-        rocketSeenFeed.add(id);
-        const mine = String(item.user_id) === rocketMyId();
-        const text = (mine ? '🎉 ' : '🔥 ') + (item.username || 'player')
-            + ' забрал x' + Number(item.multiplier || 1).toFixed(2)
-            + ' (+' + formatStars(item.win_amount) + ' ⭐)' + (item.auto ? ' · авто' : '');
-        rocketSpawnFeedText(text, mine ? 'mine' : (item.auto ? 'auto' : 'win'));
-    });
-}
-
-// --- 4. Сочные эффекты: тряска, вспышка, монеты, вибрация, тосты -----------
-
-// Мощный «error»-отклик при взрыве: notificationOccurred('error').
-// Поддерживаем оба написания Telegram API (HapticFeedback — канон, Haptics —
-// часть клиентов/обёрток), чтобы вибрация не терялась.
-function rocketHapticError() {
+async function rkPlaceBet() {
+    if (rkBetBusy) return;
+    const bet = rkBetValue();
+    if (bet < 1) { rkToast('Минимальная ставка — 1 ⭐'); return; }
+    rkBetBusy = true;
+    const btn = document.getElementById('rocket-main-btn');
+    if (btn) btn.disabled = true;
+    triggerHaptic('medium');
     try {
-        const tg = window.Telegram && window.Telegram.WebApp;
-        const haptic = (tg && (tg.HapticFeedback || tg.Haptics)) || null;
-        if (haptic && typeof haptic.notificationOccurred === 'function') {
-            haptic.notificationOccurred('error');
-            return;
-        }
-    } catch (e) { /* HapticFeedback недоступен */ }
-    if (typeof streakHaptic === 'function') streakHaptic('error');
+        const data = await apiFetch('/api/rocket/bet', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ bet_amount: bet, auto_cashout: rkAutoValue() }),
+        });
+        if (data && typeof data.new_balance === 'number') rkSetBalance(data.new_balance);
+        if (data && data.state) rkApply(data.state);
+        rkSaveBet(bet);
+        rkToast('✅ Ставка ' + formatStars(bet) + ' ⭐ принята');
+    } catch (e) {
+        rkToast((e && e.message) ? e.message : 'Ставка не прошла — попробуйте ещё раз');
+    } finally {
+        rkBetBusy = false;
+        if (rkState) rkRenderButton(rkState);
+    }
 }
 
-function rocketShake() {
-    const stage = document.getElementById('rocket-stage');
-    if (!stage) return;
-    stage.classList.remove('rocket-shake');
-    void stage.offsetWidth;          // рестарт CSS-анимации через reflow
-    stage.classList.add('rocket-shake');
-    setTimeout(function () { stage.classList.remove('rocket-shake'); }, 620);
+async function rkCashout() {
+    if (rkCashBusy) return;
+    rkCashBusy = true;
+    const btn = document.getElementById('rocket-main-btn');
+    if (btn) btn.disabled = true;
+    triggerHaptic('medium');
+    try {
+        const data = await apiFetch('/api/rocket/cashout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        if (data && typeof data.new_balance === 'number') rkSetBalance(data.new_balance);
+        if (data) rkCelebrate(data.win_amount, data.win_multiplier);
+    } catch (e) {
+        rkToast((e && e.message) ? e.message : 'Не удалось забрать выигрыш');
+    } finally {
+        rkCashBusy = false;
+        if (rkState) rkRenderButton(rkState);
+    }
 }
 
-function rocketFlash() {
-    const flash = document.getElementById('rocket-crash-flash');
-    if (!flash) return;
-    flash.classList.remove('flash');
-    void flash.offsetWidth;
-    flash.classList.add('flash');
+/** Салют из монет + гаптик 'success' после забора выигрыша. */
+function rkCelebrate(winAmount, multiplier) {
+    rkSpawnCoins();
+    triggerHaptic('success');
+    rkToast('🎉 Выигрыш ' + formatStars(winAmount) + ' ⭐ (x'
+        + Number(multiplier || 1).toFixed(2) + ') зачислен!');
 }
 
-// Салют из золотых монет при заборе выигрыша.
-function rocketSpawnCoins() {
+function rkSpawnCoins() {
     const box = document.getElementById('rocket-coins');
     if (!box) return;
-    box.innerHTML = '';
-    for (let i = 0; i < ROCKET_COIN_COUNT; i++) {
+    box.textContent = '';
+    for (let i = 0; i < RK_COINS; i++) {
         const coin = document.createElement('span');
         coin.className = 'rocket-coin';
         coin.textContent = (i % 3 === 0) ? '🪙' : '⭐';
@@ -4447,641 +4500,373 @@ function rocketSpawnCoins() {
         coin.style.fontSize = (14 + Math.random() * 12) + 'px';
         box.appendChild(coin);
     }
-    setTimeout(function () { box.innerHTML = ''; }, 2300);
+    setTimeout(() => { box.textContent = ''; }, 2000);
 }
 
-function rocketToast(text) {
-    if (typeof showStreakToast === 'function') showStreakToast(text);
+// ==========================================================================
+// 6. Canvas: кривая взлёта, ракета, взрыв и всплывающие плашки кэшаутов
+// ==========================================================================
+
+function rkInitCanvas() {
+    if (!rkCanvas) rkCanvas = document.getElementById('rocket-canvas');
+    if (!rkCanvas) return false;
+    if (!rkCtx) rkCtx = rkCanvas.getContext('2d');
+    rkResizeCanvas();
+    return !!rkCtx;
 }
 
-function rocketPhaseFlightStart() {
-    rocketTrail = [];
-    rocketFeedTexts = [];
-    rocketCrashAt = 0;
-    triggerHaptic('light');
+function rkResizeCanvas() {
+    if (!rkCanvas) return;
+    const rect = rkCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    rkBox = { w: rect.width, h: rect.height, dpr: dpr };
+    rkCanvas.width = Math.round(rect.width * dpr);
+    rkCanvas.height = Math.round(rect.height * dpr);
 }
 
-// Взрыв: тряска экрана + красная вспышка + вибрация 'error'.
-function rocketPhaseCrash(state) {
-    rocketCrashAt = performance.now();
-    rocketShake();
-    rocketFlash();
-    rocketHapticError();
-    const own = rocketOwnBet(state);
-    if (own && !own.cashed_out) {
-        rocketToast('💥 Взрыв на x' + Number(state.crash_point || 1).toFixed(2)
-            + ' — ставка сгорела');
-    }
-}
-
-function rocketPhaseWaiting() {
-    rocketTrail = [];
-    rocketFeedTexts = [];
-    rocketCrashAt = 0;
-    rocketSmoothMult = 1.0;
-}
-
-// Забор выигрыша: золотые монеты + вибрация 'success'.
-function rocketRewardEffects(winAmount, multiplier) {
-    rocketSpawnCoins();
-    triggerHaptic('success');
-    rocketToast('🎉 Выигрыш ' + formatStars(winAmount) + ' ⭐ (x'
-        + Number(multiplier || 1).toFixed(2) + ') зачислен!');
-}
-
-function rocketApplyBalance(balance) {
-    if (typeof balance !== 'number' || !isFinite(balance)) return;
-    currentStars = normalizeStars(balance);
-    try { localStorage.setItem('onyx_stars', String(currentStars)); } catch (e) { /* нет доступа */ }
-    if (typeof updateStarsDisplay === 'function') updateStarsDisplay();
-}
-
-// --- 5. Действия игрока: пресеты, авто-кэшаут, ставка, забор --------------
-
-function rocketSetBet(amount) {
-    const input = document.getElementById('rocket-bet-input');
-    if (!input || input.disabled) return;
-    let value = Number(amount);
-    if (!isFinite(value)) return;
-    if (value < 0) {
-        // Кнопка MAX: вся доступная «звёздная» наличность игрока.
-        value = Math.max(1, normalizeStars(currentStars));
-    }
-    value = Math.max(1, Math.min(100000, Math.floor(value)));
-    input.value = String(value);
-    try { localStorage.setItem(ROCKET_BET_KEY, String(value)); } catch (e) { /* нет доступа */ }
-    triggerHaptic('light');
-    if (rocketState) rocketRenderAction(rocketState.status, rocketState);
-}
-
-/** Переключатель авто-кэшаута (сервер заберёт выигрыш автоматически). */
-function rocketToggleAuto() {
-    const toggle = document.getElementById('rocket-auto-toggle');
-    const on = !(toggle && toggle.classList.contains('on'));
-    if (toggle) {
-        toggle.classList.toggle('on', on);
-        toggle.setAttribute('aria-checked', on ? 'true' : 'false');
-    }
-    try { localStorage.setItem(ROCKET_AUTO_KEY, on ? '1' : '0'); } catch (e) { /* нет доступа */ }
-    triggerHaptic('light');
-}
-
-/** Цель авто-кэшаута (или null, если выключен). Границы — как на бэкенде. */
-function rocketAutoTarget() {
-    const toggle = document.getElementById('rocket-auto-toggle');
-    if (!toggle || !toggle.classList.contains('on')) return null;
-    const input = document.getElementById('rocket-auto-input');
-    let value = parseFloat((input && input.value) || '');
-    if (!isFinite(value)) value = 2.0;
-    value = Math.min(1000, Math.max(1.01, value));
-    value = Math.round(value * 100) / 100;
-    if (input && input.value !== value.toFixed(2)) input.value = value.toFixed(2);
-    try { localStorage.setItem(ROCKET_AUTO_MULT_KEY, String(value)); } catch (e) { /* нет доступа */ }
-    return value;
-}
-
-/** Единая кнопка: в ожидании — ставка, в полёте — забор выигрыша. */
-async function rocketAction() {
-    if (!rocketState) return null;
-    const status = rocketState.status;
-    const own = rocketOwnBet(rocketState);
-    if (status === 'waiting' && !own) return rocketPlaceBet();
-    if (status === 'flying' && own && !own.cashed_out) return rocketCashout();
-    return null;
-}
-
-async function rocketPlaceBet() {
-    if (rocketBetBusy) return;
-    const bet = rocketBetValue();
-    if (bet < 1) {
-        rocketToast('Минимальная ставка — 1 ⭐');
-        return;
-    }
-    rocketBetBusy = true;
-    const btn = document.getElementById('rocket-action-btn');
-    if (btn) btn.disabled = true;
-    triggerHaptic('medium');
-    try {
-        const data = await apiFetch('/api/rocket/bet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bet_amount: bet, auto_cashout: rocketAutoTarget() }),
-        });
-        if (data && typeof data.new_balance === 'number') rocketApplyBalance(data.new_balance);
-        if (data && data.state) rocketApplyState(data.state);
-        try { localStorage.setItem(ROCKET_BET_KEY, String(bet)); } catch (e) { /* нет доступа */ }
-        rocketToast('✅ Ставка ' + formatStars(bet) + ' ⭐ принята');
-    } catch (e) {
-        rocketToast((e && e.message) ? e.message : 'Ставка не прошла — попробуйте ещё раз');
-        rocketFetchState();
-    } finally {
-        rocketBetBusy = false;
-        if (rocketState) rocketRenderAction(rocketState.status, rocketState);
-    }
-}
-
-async function rocketCashout() {
-    if (rocketCashBusy) return;
-    rocketCashBusy = true;
-    const btn = document.getElementById('rocket-action-btn');
-    if (btn) btn.disabled = true;
-    triggerHaptic('medium');
-    try {
-        const data = await apiFetch('/api/rocket/cashout', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-        });
-        if (data && typeof data.new_balance === 'number') rocketApplyBalance(data.new_balance);
-        if (data) rocketRewardEffects(data.win_amount, data.win_multiplier);
-        rocketFetchState();
-    } catch (e) {
-        rocketToast((e && e.message) ? e.message : 'Не удалось забрать выигрыш');
-        rocketFetchState();
-    } finally {
-        rocketCashBusy = false;
-        if (rocketState) rocketRenderAction(rocketState.status, rocketState);
-    }
-}
-
-// --- 6. Инициализация экрана ----------------------------------------------
-
-function rocketInit() {
-    rocketRestoreSettings();
-    const betInput = document.getElementById('rocket-bet-input');
-    if (betInput) {
-        betInput.addEventListener('change', function () {
-            let value = Math.floor(Number(betInput.value) || 0);
-            value = Math.max(1, Math.min(100000, value));
-            betInput.value = String(value);
-            try { localStorage.setItem(ROCKET_BET_KEY, String(value)); } catch (e) { /* нет доступа */ }
-            if (rocketState) rocketRenderAction(rocketState.status, rocketState);
-        });
-    }
-    const autoInput = document.getElementById('rocket-auto-input');
-    if (autoInput) {
-        autoInput.addEventListener('change', function () { rocketAutoTarget(); });
-    }
-
-    const page = document.getElementById('page-rocket');
-    rocketPageActive = !!(page && page.classList.contains('active'));
-    if (rocketPageActive) rocketActivate();
-    else rocketStartMenuPoll();
-    rocketFetchState();
-}
-
-// --- 7. Canvas: светящаяся кривая, ракета, шлейф, ники кэшаутов -----------
-
-let rocketLocalT = 0;                     // плавное локальное время полёта (сек)
-let rocketLastFrame = 0;                  // performance.now() предыдущего кадра
-let rocketTip = { x: 24, y: 0, angle: 0 }; // позиция «головы» кривой для шлейфа
-
-function rocketInitCanvas() {
-    if (!rocketCanvas) {
-        rocketCanvas = document.getElementById('rocket-canvas');
-        rocketCtx = rocketCanvas ? rocketCanvas.getContext('2d') : null;
-    }
-    if (!rocketCanvas || !rocketCtx) return;
-    rocketResizeCanvas();
-    if (!rocketResizeBound) {
-        window.addEventListener('resize', rocketResizeCanvas);
-        rocketResizeBound = true;
-    }
-    if (!rocketStars.length) {
-        for (let i = 0; i < 46; i++) {
-            rocketStars.push({
-                x: Math.random(),
-                y: Math.random(),
-                r: 0.5 + Math.random() * 1.4,
-                a: 0.12 + Math.random() * 0.5,
-            });
-        }
-    }
-}
-
-function rocketResizeCanvas() {
-    if (!rocketCanvas) return;
-    const rect = rocketCanvas.getBoundingClientRect();
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.max(1, Math.round(rect.width));
-    const height = Math.max(1, Math.round(rect.height));
-    rocketSize = { w: width, h: height, dpr: dpr };
-    rocketCanvas.width = Math.round(width * dpr);
-    rocketCanvas.height = Math.round(height * dpr);
-}
-
-function rocketStartCanvas() {
-    if (rocketRafId !== null) return;
-    const loop = function () {
-        rocketRafId = requestAnimationFrame(loop);
+function rkStartCanvas() {
+    if (rkRaf !== null || !rkInitCanvas()) return;
+    window.addEventListener('resize', rkResizeCanvas);
+    const loop = (now) => {
         try {
-            rocketDraw(performance.now());
+            rkDraw(now);
         } catch (e) {
-            rocketStopCanvas();
+            rkStopCanvas();
             console.warn('[ROCKET] отрисовка остановлена:', e);
+            return;
         }
+        rkRaf = requestAnimationFrame(loop);
     };
-    rocketRafId = requestAnimationFrame(loop);
+    rkRaf = requestAnimationFrame(loop);
 }
 
-function rocketStopCanvas() {
-    if (rocketRafId !== null) cancelAnimationFrame(rocketRafId);
-    rocketRafId = null;
-    rocketLastFrame = 0;
+function rkStopCanvas() {
+    if (rkRaf !== null) cancelAnimationFrame(rkRaf);
+    rkRaf = null;
+    window.removeEventListener('resize', rkResizeCanvas);
 }
 
-// Логарифмическая ось икса: рост от 1.00x до ROCKET_Y_SCALE без «уезжания»
-// кривой за экран, плюс скользящее окно по времени (ROCKET_PATH_WINDOW).
-function rocketCurveGeometry() {
-    const pad = 16;
-    const w = rocketSize.w || 320;
-    const h = rocketSize.h || 220;
-    const points = rocketCurve;
-    const lastT = points.length ? points[points.length - 1].t : 0;
-    const tMax = Math.max(ROCKET_PATH_WINDOW * 0.35, lastT, rocketLocalT);
-    const tMin = Math.max(0, tMax - ROCKET_PATH_WINDOW);
-    const span = Math.max(0.001, tMax - tMin);
-    const logMax = Math.log(ROCKET_Y_SCALE);
+/**
+ * Геометрия графика: X — скользящее окно времени полёта, Y — log-шкала икса.
+ * Логарифм нужен, чтобы иксы от 1.00x до 50x помещались в сцену: на линейной
+ * шкале кривая улетала бы за верхний край уже на третьей секунде полёта.
+ */
+function rkGeometry() {
+    const w = rkBox.w || 320;
+    const h = rkBox.h || 232;
+    const padX = 18;
+    const baseY = h - 34;                 // линия «земли»
+    const topY = h * 0.36;                // верхняя зона под иксы
+    const logMax = Math.log(RK_Y_MAX);
+    const last = rkCurve[rkCurve.length - 1];
+    const tNow = last ? last.t : 0;
+    const tMax = Math.max(RK_TIME_WINDOW * 0.32, tNow);
+    const tMin = Math.max(0, tMax - RK_TIME_WINDOW);
     return {
-        points: points,
-        tMax: tMax,
-        tMin: tMin,
-        x: function (t) { return pad + ((t - tMin) / span) * (w - pad * 2); },
-        y: function (m) {
-            const norm = Math.log(Math.max(1.0, m)) / logMax;
-            return h - pad - Math.min(1, Math.max(0, norm)) * (h - pad * 2);
-        },
-        pad: pad,
-        w: w,
-        h: h,
+        w: w, h: h, padX: padX, baseY: baseY, topY: topY,
+        tMin: tMin, tMax: tMax, logMax: logMax,
+        x: (t) => padX + ((t - tMin) / Math.max(0.001, tMax - tMin))
+            * (w - padX * 2),
+        y: (m) => baseY - (Math.log(Math.max(1, m)) / logMax)
+            * (baseY - topY),
     };
 }
 
-/** Кадр отрисовки: шлейф, светящаяся кривая, ракета, взрыв, ники кэшаутов. */
-function rocketDraw(now) {
-    if (!rocketCtx) return;
-    const ctx = rocketCtx;
-    if (!rocketSize.w || !rocketSize.h) rocketResizeCanvas();
-    const w = rocketSize.w;
-    const h = rocketSize.h;
-    const dpr = rocketSize.dpr || 1;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const status = rocketState ? rocketState.status : 'waiting';
-    const target = rocketState ? (Number(rocketState.current_multiplier) || 1) : 1;
-    const dt = rocketLastFrame ? Math.min(0.25, (now - rocketLastFrame) / 1000) : 0;
-    rocketLastFrame = now;
-
-    // «Живой» икс: плавно подтягивается к серверному значению (сервер шлёт
-    // кадр каждые 50 мс, между кадрами кривая не должна дёргаться).
-    if (status === 'flying') {
-        rocketSmoothMult += (target - rocketSmoothMult) * 0.25;
-    } else if (status === 'crashed') {
-        rocketSmoothMult = Number(rocketState.crash_point || target) || target;
-    } else {
-        rocketSmoothMult = 1.0;
-    }
-
-    // Локальное время полёта: идёт каждым кадром, догоняя серверное.
-    if (status === 'flying') {
-        rocketLocalT += dt;
-        const serverT = rocketCurve.length ? rocketCurve[rocketCurve.length - 1].t : 0;
-        if (serverT > rocketLocalT + 0.02) {
-            rocketLocalT += Math.min(0.08, (serverT - rocketLocalT) * 0.2);
-        }
-    } else if (status === 'waiting') {
-        rocketLocalT = 0;
-    }
-
-    rocketDrawStars(ctx, w, h);
-    rocketDrawGrid(ctx, w, h);
-
-    const geo = rocketCurveGeometry();
-    const path = [];
-    geo.points.forEach(function (point) {
-        path.push({ x: geo.x(point.t), y: geo.y(point.m) });
-    });
-    if (status === 'flying') {
-        path.push({ x: geo.x(rocketLocalT), y: geo.y(rocketSmoothMult) });
-    }
-    if (path.length < 2) {
-        rocketDrawIdlePad(ctx, w, h, now, status);
-        rocketDrawFeedTexts(ctx, now);
-        return;
-    }
-
-    // Заливка под кривой: мягкое неоновое свечение к «полу» сцены.
-    const areaFill = ctx.createLinearGradient(0, 0, 0, h);
-    areaFill.addColorStop(0, 'rgba(0, 255, 127, 0.26)');
-    areaFill.addColorStop(1, 'rgba(138, 43, 226, 0.02)');
-    ctx.beginPath();
-    ctx.moveTo(path[0].x, h - 6);
-    path.forEach(function (point) { ctx.lineTo(point.x, point.y); });
-    ctx.lineTo(path[path.length - 1].x, h - 6);
-    ctx.closePath();
-    ctx.fillStyle = areaFill;
-    ctx.fill();
-
-    // Сама кривая: фиолетовый -> изумрудный градиент + двойной glow-проход.
-    const stroke = ctx.createLinearGradient(0, h, w, 0);
-    stroke.addColorStop(0, '#8A2BE2');
-    stroke.addColorStop(0.55, '#b06bff');
-    stroke.addColorStop(1, status === 'crashed' ? '#ff4d4d' : '#00FF7F');
-    ctx.save();
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.shadowColor = status === 'crashed'
-        ? 'rgba(255, 60, 60, 0.9)' : 'rgba(0, 255, 127, 0.85)';
-    ctx.shadowBlur = 18;
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 3.4;
-    ctx.beginPath();
-    path.forEach(function (point, index) {
-        if (index) ctx.lineTo(point.x, point.y);
-        else ctx.moveTo(point.x, point.y);
-    });
-    ctx.stroke();
-    ctx.shadowBlur = 34;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 7;
-    ctx.stroke();
-    ctx.restore();
-
-    const tip = path[path.length - 1];
-    const beforeTip = path[path.length - 2] || tip;
-    rocketTip.x = tip.x;
-    rocketTip.y = tip.y;
-    rocketTip.angle = Math.atan2(tip.y - beforeTip.y, tip.x - beforeTip.x);
-
-    if (status === 'crashed') {
-        rocketDrawExplosion(ctx, tip, now);
-    } else {
-        rocketSpawnTrail(dt, status);
-        rocketDrawTrail(ctx, dt);
-        rocketDrawRocket(ctx, tip, now, status);
-    }
-    rocketDrawFeedTexts(ctx, now);
-}
-
-/** Фоновая «звёздная пыль» — глубина сцены. */
-function rocketDrawStars(ctx, w, h) {
+/** Фоновая «звёздная пыль» — даёт сцене глубину. */
+function rkDrawStars(ctx, w, h, now) {
     ctx.save();
     ctx.fillStyle = '#ffffff';
-    rocketStars.forEach(function (star) {
-        ctx.globalAlpha = star.a;
-        ctx.beginPath();
-        ctx.arc(star.x * w, star.y * h, star.r, 0, Math.PI * 2);
-        ctx.fill();
-    });
+    for (let i = 0; i < 26; i++) {
+        const sx = ((i * 97) % 100) / 100 * w;
+        const sy = ((i * 53) % 100) / 100 * h * 0.8;
+        ctx.globalAlpha = 0.05 + (0.25 + 0.25 * Math.sin(now / 900 + i)) * 0.12;
+        ctx.fillRect(sx, sy, 1.4, 1.4);
+    }
     ctx.restore();
 }
 
-/** Тонкая log-сетка иксов — по ней читается высота полёта. */
-function rocketDrawGrid(ctx, w, h) {
-    const marks = [1.5, 2, 3, 5, 10, 25];
-    const logMax = Math.log(ROCKET_Y_SCALE);
+/** Тонкая сетка иксов: по ней читается высота полёта. */
+function rkDrawGrid(ctx, geo) {
     ctx.save();
-    ctx.font = '9px Inter, -apple-system, sans-serif';
-    ctx.textBaseline = 'middle';
-    marks.forEach(function (m) {
-        const norm = Math.log(m) / logMax;
-        if (norm > 1) return;
-        const y = h - 16 - norm * (h - 32);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)';
-        ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(157, 0, 255, 0.16)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.26)';
+    ctx.lineWidth = 1;
+    ctx.font = '9px Inter, sans-serif';
+    ctx.textAlign = 'left';
+    [2, 3, 5, 10, 25].forEach(mark => {
+        const y = Math.round(geo.y(mark)) + 0.5;
         ctx.beginPath();
-        ctx.moveTo(12, y);
-        ctx.lineTo(w - 12, y);
+        ctx.moveTo(geo.padX, y);
+        ctx.lineTo(geo.w - geo.padX, y);
         ctx.stroke();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        ctx.fillText(m.toFixed(2) + 'x', 14, y - 7);
+        ctx.fillText(mark + 'x', geo.padX + 3, y - 3);
     });
     ctx.restore();
 }
 
-/** Фаза ожидания: пульсирующая неоновая «взлётная полоса». */
-function rocketDrawIdlePad(ctx, w, h, now, status) {
-    const pulse = 0.5 + 0.5 * Math.sin(now / 320);
-    const gradient = ctx.createLinearGradient(0, 0, w, 0);
-    gradient.addColorStop(0, 'rgba(138, 43, 226, ' + (0.2 + pulse * 0.3) + ')');
-    gradient.addColorStop(0.5, 'rgba(176, 107, 255, ' + (0.3 + pulse * 0.45) + ')');
-    gradient.addColorStop(1, 'rgba(0, 255, 127, ' + (0.2 + pulse * 0.3) + ')');
+/** Фаза ожидания: пульсирующая неоновая «взлётная полоса» у земли. */
+function rkDrawPad(ctx, geo, now) {
+    const pulse = 0.5 + 0.5 * Math.sin(now / 340);
+    const grad = ctx.createLinearGradient(geo.padX, 0, geo.w - geo.padX, 0);
+    grad.addColorStop(0, 'rgba(157, 0, 255, 0.05)');
+    grad.addColorStop(0.5, 'rgba(157, 0, 255,' + (0.18 + pulse * 0.22) + ')');
+    grad.addColorStop(1, 'rgba(157, 0, 255, 0.05)');
     ctx.save();
-    ctx.shadowColor = 'rgba(138, 43, 226, 0.85)';
+    ctx.fillStyle = grad;
+    ctx.fillRect(geo.padX, geo.baseY - 3, geo.w - geo.padX * 2, 3);
+    ctx.restore();
+}
+
+/** Искры неонового шлейфа за ракетой. */
+function rkSpawnTrail(dt, status) {
+    if (status !== 'flying') return;
+    for (let i = 0; i < 3; i++) {
+        const a = rkTip.a + Math.PI + (Math.random() - 0.5) * 0.7;
+        const speed = 40 + Math.random() * 90;
+        rkTrail.push({
+            x: rkTip.x, y: rkTip.y,
+            vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+            life: 1, r: 1 + Math.random() * 2.2,
+        });
+    }
+    for (let i = rkTrail.length - 1; i >= 0; i--) {
+        const p = rkTrail[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 120 * dt;                  // лёгкое «оседание» искр
+        p.life -= dt * 1.7;
+        if (p.life <= 0) rkTrail.splice(i, 1);
+    }
+    if (rkTrail.length > 140) rkTrail.splice(0, rkTrail.length - 140);
+}
+
+function rkDrawTrail(ctx) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < rkTrail.length; i++) {
+        const p = rkTrail[i];
+        ctx.globalAlpha = Math.max(0, p.life) * 0.75;
+        ctx.fillStyle = p.life > 0.55 ? '#9D00FF' : '#00FF88';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+/** Светящаяся кривая взлёта с градиентом по высоте. */
+function rkDrawCurve(ctx, geo) {
+    if (rkCurve.length < 2) return;
+    const grad = ctx.createLinearGradient(geo.padX, geo.baseY, geo.padX, geo.topY);
+    grad.addColorStop(0, 'rgba(157, 0, 255, 0.95)');
+    grad.addColorStop(0.6, 'rgba(157, 0, 255, 0.85)');
+    grad.addColorStop(1, 'rgba(0, 255, 136, 0.95)');
+    ctx.save();
+    ctx.shadowColor = 'rgba(157, 0, 255, 0.85)';
     ctx.shadowBlur = 16;
-    ctx.strokeStyle = gradient;
+    ctx.strokeStyle = grad;
     ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(14, h - 26);
-    ctx.lineTo(w - 14, h - 26);
+    rkCurve.forEach((p, i) => {
+        const x = geo.x(p.t);
+        const y = geo.y(p.m);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
     ctx.stroke();
     ctx.restore();
+}
 
-    // Ракета «на старте» — слева, ждёт сигнала.
-    const idleX = 30;
-    const idleY = h - 26;
-    rocketDrawRocketShape(ctx, { x: idleX, y: idleY }, -Math.PI / 2, pulse, false);
+/** Корпус ракеты: треугольник по касательной + неоновое пламя. */
+function rkDrawRocket(ctx, now, status) {
+    const flying = status === 'flying';
+    const pulse = 0.5 + 0.5 * Math.sin(now / 130);
 
-    if (status !== 'waiting') {
+    ctx.save();
+    ctx.translate(rkTip.x, rkTip.y);
+    ctx.rotate(rkTip.a);
+
+    if (flying) {                         // пламя выхлопа
+        const len = 12 + pulse * 10;
+        const flame = ctx.createLinearGradient(0, 0, -len, 0);
+        flame.addColorStop(0, 'rgba(0, 255, 136, 0.95)');
+        flame.addColorStop(1, 'rgba(157, 0, 255, 0)');
+        ctx.fillStyle = flame;
+        ctx.beginPath();
+        ctx.moveTo(0, 5);
+        ctx.lineTo(-len, 0);
+        ctx.lineTo(0, -5);
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    ctx.shadowColor = 'rgba(157, 0, 255, 0.95)';
+    ctx.shadowBlur = 14 + pulse * 8;
+    ctx.fillStyle = '#f4ecff';
+    ctx.beginPath();
+    ctx.moveTo(12, 0);
+    ctx.lineTo(-8, 7);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-8, -7);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowBlur = 8;                   // иллюминатор
+    ctx.fillStyle = '#00FF88';
+    ctx.beginPath();
+    ctx.arc(2, 0, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Гало вокруг «головы» ракеты
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const halo = ctx.createRadialGradient(rkTip.x, rkTip.y, 0,
+                                          rkTip.x, rkTip.y, 26 + pulse * 10);
+    halo.addColorStop(0, 'rgba(255, 255, 255, 0.35)');
+    halo.addColorStop(0.4, 'rgba(157, 0, 255, 0.28)');
+    halo.addColorStop(1, 'rgba(157, 0, 255, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(rkTip.x, rkTip.y, 26 + pulse * 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+/** Взрыв: расходящиеся кольца + раскалённое ядро ~0.9 с после падения. */
+function rkDrawExplosion(ctx, now) {
+    if (!rkCrashAt) return;
+    const t = (now - rkCrashAt) / 1000;
+    if (t > 0.9) return;
+    const progress = Math.min(1, t / 0.8);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 3; i++) {
+        const local = Math.max(0, progress - i * 0.18);
+        ctx.globalAlpha = Math.max(0, 0.55 - local * 0.55);
+        ctx.strokeStyle = i === 1 ? '#FFD700' : '#ff5d73';
+        ctx.lineWidth = 3 - i;
+        ctx.beginPath();
+        ctx.arc(rkTip.x, rkTip.y, 6 + local * 78, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = Math.max(0, 0.9 - progress);
+    const core = ctx.createRadialGradient(rkTip.x, rkTip.y, 0, rkTip.x, rkTip.y, 30);
+    core.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+    core.addColorStop(0.5, 'rgba(255, 120, 60, 0.6)');
+    core.addColorStop(1, 'rgba(255, 60, 92, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(rkTip.x, rkTip.y, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+/** Всплывающие плашки: «🔥 @alex забрал x3.20 (+450 Stars)» прямо на Canvas. */
+function rkDrawPops(ctx, now) {
+    for (let i = rkPops.length - 1; i >= 0; i--) {
+        const item = rkPops[i];
+        const p = (now - item.t0) / RK_FEED_MS;
+        if (p >= 1) { rkPops.splice(i, 1); continue; }
+        // Плавное появление в начале и затухание к концу жизни плашки.
+        const alpha = p < 0.15 ? p / 0.15 : (1 - (p - 0.15) / 0.85);
         ctx.save();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-        ctx.font = '11px Inter, -apple-system, sans-serif';
-        ctx.fillText('Синхронизация…', 16, 18);
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.font = '600 11px Inter, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.shadowColor = item.mine ? 'rgba(0, 255, 136, 0.95)'
+            : (item.auto ? 'rgba(255, 215, 0, 0.95)' : 'rgba(157, 0, 255, 0.9)');
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = item.mine ? '#00FF88'
+            : (item.auto ? '#FFD700' : '#efe4ff');
+        ctx.fillText(item.text, item.x + p * 24, item.y - p * 44);
         ctx.restore();
     }
 }
 
-/** Искры неонового шлейфа за ракетой. */
-function rocketSpawnTrail(dt, status) {
-    if (status !== 'flying') return;
-    for (let i = 0; i < 3; i++) {
-        const spread = (Math.random() - 0.5) * 1.5;
-        const angle = rocketTip.angle + Math.PI + spread;
-        const speed = 45 + Math.random() * 80;
-        const life = 0.5 + Math.random() * 0.5;
-        rocketTrail.push({
-            x: rocketTip.x + Math.cos(angle) * 7,
-            y: rocketTip.y + Math.sin(angle) * 7 + (Math.random() - 0.5) * 4,
-            vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed,
-            life: life,
-            max: life,
-            r: 1.1 + Math.random() * 2.2,
+/** Кадр отрисовки сцены. */
+function rkDraw(now) {
+    const ctx = rkCtx;
+    if (!ctx) return;
+    if (!rkBox.w) rkResizeCanvas();
+    const geo = rkGeometry();
+    const dt = rkLastFrame ? Math.min(0.05, (now - rkLastFrame) / 1000) : 0.016;
+    rkLastFrame = now;
+
+    ctx.setTransform(rkBox.dpr || 1, 0, 0, rkBox.dpr || 1, 0, 0);
+    ctx.clearRect(0, 0, geo.w, geo.h);
+
+    const status = rkState ? rkState.status : 'waiting';
+    rkDrawStars(ctx, geo.w, geo.h, now);
+    rkDrawGrid(ctx, geo);
+
+    if (status === 'waiting') {
+        rkDrawPad(ctx, geo, now);
+        rkTip = { x: geo.padX, y: geo.baseY, a: -0.85 };
+    } else {
+        rkDrawCurve(ctx, geo);
+        // «Голова» ракеты — последняя точка кривой; угол по касательной.
+        const last = rkCurve[rkCurve.length - 1];
+        if (last) {
+            const prev = rkCurve[Math.max(0, rkCurve.length - 4)];
+            rkTip = {
+                x: geo.x(last.t),
+                y: geo.y(last.m),
+                a: Math.atan2(geo.y(last.m) - geo.y(prev.m),
+                              Math.max(0.001, geo.x(last.t) - geo.x(prev.t))),
+            };
+        }
+        rkSpawnTrail(dt, status);
+        rkDrawTrail(ctx);
+        rkDrawRocket(ctx, now, status);
+    }
+
+    rkDrawExplosion(ctx, now);
+    rkDrawPops(ctx, now);
+}
+
+// ==========================================================================
+// 7. Инициализация экрана
+// ==========================================================================
+
+function rkRestoreBet() {
+    const input = document.getElementById('rocket-bet-input');
+    if (!input) return;
+    const saved = parseInt(localStorage.getItem(RK_BET_KEY) || '', 10);
+    input.value = String(isFinite(saved) && saved > 0
+        ? Math.min(100000, saved) : 50);
+}
+
+function initRocket() {
+    rkRestoreBet();
+
+    const betInput = document.getElementById('rocket-bet-input');
+    if (betInput) {
+        betInput.addEventListener('change', () => {
+            const value = Math.max(1, Math.min(100000,
+                Math.floor(Number(betInput.value) || 0) || 1));
+            betInput.value = String(value);
+            rkSaveBet(value);
+            if (rkState) rkRenderButton(rkState);
         });
     }
-    if (rocketTrail.length > 170) rocketTrail.splice(0, rocketTrail.length - 170);
+    const autoInput = document.getElementById('rocket-auto-input');
+    if (autoInput) autoInput.addEventListener('change', rkAutoValue);
+
+    const page = document.getElementById('page-rocket');
+    if (page && page.classList.contains('active')) rkActivate();
 }
 
-function rocketDrawTrail(ctx, dt) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const step = dt > 0 ? dt : 0.016;
-    for (let i = rocketTrail.length - 1; i >= 0; i--) {
-        const particle = rocketTrail[i];
-        particle.x += particle.vx * step;
-        particle.y += particle.vy * step;
-        particle.vy += 12 * step;          // искры чуть «падают»
-        particle.life -= step;
-        if (particle.life <= 0) {
-            rocketTrail.splice(i, 1);
-            continue;
-        }
-        const alpha = Math.max(0, particle.life / particle.max);
-        ctx.globalAlpha = alpha * 0.85;
-        ctx.fillStyle = alpha > 0.6 ? '#00FF7F' : '#b06bff';
-        ctx.beginPath();
-        ctx.arc(particle.x, particle.y, particle.r * (0.4 + alpha), 0, Math.PI * 2);
-        ctx.fill();
-    }
-    ctx.restore();
-}
-
-/** Корпус ракеты + неоновое пламя (старт и полёт рисуются одним кодом). */
-function rocketDrawRocketShape(ctx, point, angle, pulse, flying) {
-    ctx.save();
-    ctx.translate(point.x, point.y);
-    ctx.rotate(angle);
-
-    // Пламя (аддитивное смешивание — даёт «сочное» свечение).
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const flame = flying ? (1 + pulse * 0.85) : (0.55 + pulse * 0.35);
-    ctx.shadowColor = 'rgba(0, 255, 127, 0.95)';
-    ctx.shadowBlur = 18;
-    const flameGradient = ctx.createLinearGradient(-7, 0, -26 * flame, 0);
-    flameGradient.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-    flameGradient.addColorStop(0.4, 'rgba(0, 255, 127, 0.85)');
-    flameGradient.addColorStop(1, 'rgba(138, 43, 226, 0)');
-    ctx.fillStyle = flameGradient;
-    ctx.beginPath();
-    ctx.moveTo(-7, -4.6);
-    ctx.lineTo(-26 * flame, 0);
-    ctx.lineTo(-7, 4.6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-
-    // Корпус.
-    ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
-    ctx.shadowBlur = 12;
-    const body = ctx.createLinearGradient(0, -7, 0, 7);
-    body.addColorStop(0, '#ffffff');
-    body.addColorStop(0.5, '#e6d9ff');
-    body.addColorStop(1, '#8A2BE2');
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.moveTo(14, 0);
-    ctx.quadraticCurveTo(4, -6.5, -7, -5);
-    ctx.quadraticCurveTo(-9, 0, -7, 5);
-    ctx.quadraticCurveTo(4, 6.5, 14, 0);
-    ctx.closePath();
-    ctx.fill();
-
-    // Крылья.
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = '#00FF7F';
-    ctx.beginPath();
-    ctx.moveTo(-4, -5);
-    ctx.lineTo(-10, -11);
-    ctx.lineTo(-1, -4.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(-4, 5);
-    ctx.lineTo(-10, 11);
-    ctx.lineTo(-1, 4.5);
-    ctx.closePath();
-    ctx.fill();
-
-    // Иллюминатор.
-    ctx.fillStyle = 'rgba(20, 8, 40, 0.85)';
-    ctx.beginPath();
-    ctx.arc(5, 0, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-}
-
-/** Ракета в полёте: корпус по касательной кривой + светящееся гало. */
-function rocketDrawRocket(ctx, tip, now, status) {
-    rocketDrawRocketShape(ctx, tip, rocketTip.angle,
-        0.5 + 0.5 * Math.sin(now / 140), status === 'flying');
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const halo = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 26);
-    halo.addColorStop(0, 'rgba(255, 255, 255, 0.5)');
-    halo.addColorStop(0.4, 'rgba(0, 255, 127, 0.35)');
-    halo.addColorStop(1, 'rgba(0, 255, 127, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-}
-
-/** Взрыв: расходящиеся кольца + раскалённое ядро ~0.8 с после краша. */
-function rocketDrawExplosion(ctx, tip, now) {
-    const elapsed = rocketCrashAt ? (now - rocketCrashAt) / 1000 : 0.2;
-    const progress = Math.min(1, Math.max(0, elapsed / 0.8));
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (let ring = 0; ring < 2; ring++) {
-        const p = Math.max(0, Math.min(1, progress - ring * 0.12));
-        if (p <= 0 || p >= 1) continue;
-        ctx.globalAlpha = (1 - p) * 0.75;
-        ctx.strokeStyle = ring === 0 ? '#ff5f6d' : '#ffd75e';
-        ctx.lineWidth = 3 * (1 - p) + 1;
-        ctx.beginPath();
-        ctx.arc(tip.x, tip.y, 12 + p * 74, 0, Math.PI * 2);
-        ctx.stroke();
-    }
-    ctx.globalAlpha = 1 - progress * 0.8;
-    const core = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 34);
-    core.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
-    core.addColorStop(0.45, 'rgba(255, 90, 90, 0.55)');
-    core.addColorStop(1, 'rgba(255, 0, 0, 0)');
-    ctx.fillStyle = core;
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 34, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-}
-
-/** Ники, забравшие банк: всплывают прямо на графике и растворяются. */
-function rocketDrawFeedTexts(ctx, now) {
-    if (!rocketFeedTexts.length) return;
-    ctx.save();
-    ctx.font = 'bold 11px Inter, -apple-system, sans-serif';
-    ctx.textBaseline = 'middle';
-    for (let i = rocketFeedTexts.length - 1; i >= 0; i--) {
-        const item = rocketFeedTexts[i];
-        const progress = (now - item.t0) / ROCKET_FEED_LIFETIME;
-        if (progress >= 1) {
-            rocketFeedTexts.splice(i, 1);
-            continue;
-        }
-        const alpha = progress < 0.15 ? progress / 0.15 : (1 - (progress - 0.15) / 0.85);
-        ctx.globalAlpha = Math.max(0, alpha);
-        ctx.shadowColor = item.kind === 'mine' ? 'rgba(0, 255, 127, 0.95)'
-            : (item.kind === 'auto' ? 'rgba(255, 215, 94, 0.95)' : 'rgba(176, 107, 255, 0.9)');
-        ctx.shadowBlur = 12;
-        ctx.fillStyle = item.kind === 'mine' ? '#00FF7F'
-            : (item.kind === 'auto' ? '#ffd75e' : '#f2e6ff');
-        ctx.fillText(item.text, item.x + progress * 26, item.y - progress * 46);
-    }
-    ctx.restore();
-}
-
-// --- Экспорт в window (inline-обработчики index.html + navigateTo) ---------
-window.rocketOnPageChange = rocketOnPageChange;
-window.rocketSetBet = rocketSetBet;
-window.rocketToggleAuto = rocketToggleAuto;
+// --- Экспорт в window (inline-обработчики onclick из index.html) ---------
+window.rkOnPageChange = rkOnPageChange;
+window.rocketQuickBet = rkQuickBet;
 window.rocketAction = rocketAction;
-window.initRocket = rocketInit;
+window.initRocket = initRocket;
 
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', rocketInit);
+    document.addEventListener('DOMContentLoaded', initRocket);
 } else {
-    rocketInit();
+    initRocket();
 }
 
