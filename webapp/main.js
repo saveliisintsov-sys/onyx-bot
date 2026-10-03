@@ -4039,6 +4039,7 @@ async function rocketFetchState() {
 // --- 3. Применение состояния: фазы, эффекты и перерисовка UI ---------------
 
 let rocketLastMultiplier = 1.0;   // для пульсации счётчика при росте
+let rocketLastWholeTick = 1;      // последний пройденный ЦЕЛЫЙ икс (гаптик раз в 1.0x)
 
 /** Главный вход: сюда приходит каждый кадр состояния (20 раз в секунду). */
 function rocketApplyState(state) {
@@ -4056,6 +4057,7 @@ function rocketApplyState(state) {
         rocketSeenFeed = new Set();
         rocketSmoothMult = 1.0;
         rocketLastMultiplier = 1.0;
+        rocketLastWholeTick = 1;   // вибрация по целым иксам — заново каждый раунд
         rocketCrashAt = 0;
     }
     rocketState = state;
@@ -4110,6 +4112,13 @@ function rocketRenderMultiplier(state, status, mult) {
             el.classList.remove('growing');
             void el.offsetWidth;
             el.classList.add('growing');
+            // Тактильный отклик на каждом ПРОЙДЕННОМ целом иксе (1x, 2x, 3x...):
+            // на 20 кадрах/сек вибрировать нельзя, иначе телефон «гремит».
+            const whole = Math.floor(display);
+            if (whole > rocketLastWholeTick) {
+                rocketLastWholeTick = whole;
+                triggerHaptic('light');
+            }
         }
     }
     rocketLastMultiplier = display;

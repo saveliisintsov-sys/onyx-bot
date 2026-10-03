@@ -4006,6 +4006,11 @@ button:active,
 .rocket-toggle.on .rocket-toggle-knob { left: 22px; background: #00ff7f; }
 
 .rocket-auto-input { flex: 0 0 92px; }
+
+/* Ряд авто-кэшаута: переключатель прижат к инпуту, подпись — как у ставки. */
+.rocket-auto-row { margin-top: 2px; }
+.rocket-auto-row .rocket-toggle { flex: 0 0 auto; }
+.rocket-auto-row .rocket-auto-suffix { font-size: 12px; color: #8b93a7; min-width: 10px; }
 /* --- 5. Гигантская кнопка действия ---------------------------------------- */
 .rocket-action {
     width: 100%;
