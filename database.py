@@ -309,39 +309,6 @@ class RouletteItemConfig(Base):
     is_active = Column(Boolean, nullable=False, default=True)
 
 
-class AuctionLot(Base):
-    """Лот «Горячего Аукциона» (Hot Auction).
-
-    В любой момент времени активен ровно ОДИН лот (status='active').
-    Механика (auction.py):
-      • новый лот создаётся из случайного ценного предмета каталога NFT_GIFTS
-        (Rare / Epic / Legendary — редкость выводится из stars_value);
-      • каждая ставка списывает next_bid_price Stars с единого баланса
-        (get_total_stars), поднимает current_price и СБРАСЫВАЕТ таймер:
-        expires_at не может стать меньше, чем now + 15 секунд;
-      • при истечении expires_at лот завершается (status='finished'),
-        а победитель (highest_bidder_id) получает предмет в UserInventoryItem.
-
-    item_id — ключ каталога NFT_GIFTS (строковый, как user_inventory.item_id:
-    единый каталог предметов проекта использует строковые id, таблицы Items
-    с числовыми id в схеме нет).
-    highest_bidder_id — Telegram ID игрока (BigInteger, как users.id).
-    """
-    __tablename__ = 'auction_lots'
-
-    id = Column(Integer, primary_key=True)
-    # item_id из каталога NFT_GIFTS ('diamond_ring', 'snoop_cigar', ...).
-    item_id = Column(String, nullable=False, index=True)
-    start_price = Column(Integer, nullable=False, default=0)      # начальная ставка, Stars
-    current_price = Column(Integer, nullable=False, default=0)    # текущая цена, Stars
-    bid_step = Column(Integer, nullable=False, default=10)        # шаг ставки, Stars
-    highest_bidder_id = Column(BigInteger, nullable=True, index=True)   # лидер (Telegram ID)
-    highest_bidder_name = Column(String, nullable=True)                 # @username лидера
-    expires_at = Column(DateTime, nullable=False)                 # конец текущего раунда
-    status = Column(String, nullable=False, default='active', index=True)  # 'active' | 'finished'
-    created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
-
-
 def init_db():
     """Инициализация таблиц базы данных + лёгкая миграция без потери данных."""
     # ВАЖНО: create_all создает ТОЛЬКО отсутствующие таблицы.
@@ -678,12 +645,6 @@ def _migrate_existing_tables():
                     "UPDATE user_inventory SET buyback_cost = 0.0 WHERE buyback_cost IS NULL"
                 ))
                 conn.commit()
-
-        # 5. Горячий Аукцион: таблица лотов (создаётся на старых БД, где
-        #    create_all уже отработал до появления модели AuctionLot).
-        if 'auction_lots' not in inspector.get_table_names():
-            Base.metadata.create_all(engine, tables=[AuctionLot.__table__])
-            print('[DB MIGRATION] Создана таблица auction_lots')
     except Exception as e:
         print(f'[DB MIGRATION ERROR] {e}')
 

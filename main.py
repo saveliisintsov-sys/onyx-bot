@@ -63,7 +63,6 @@ from security import (
 from broadcast_engine import broadcast_promo, start_scheduler, stop_scheduler_async
 # Админ-панель: доступ строго по Telegram ID (X-Telegram-Id + подписанный initData)
 from admin_router import admin_router
-from auction import auction_router
 
 # 1. Инициализация FastAPI
 app = FastAPI(title="Onyx Mini App Backend")
@@ -696,8 +695,7 @@ class MinesError(Exception):
 
 
 # Сериализует старт/шаг/кэшаут ВНУТРИ ПРОЦЕССА: двойной тап по коробке не
-# откроет её дважды, а два параллельных start не создадут две активные игры
-# (та же схема, что в auction.py).
+# откроет её дважды, а два параллельных start не создадут две активные игры.
 _mines_lock = threading.Lock()
 
 
@@ -1255,7 +1253,7 @@ class RocketError(Exception):
 # ЕДИНОЕ состояние комнаты. Мутируется ТОЛЬКО под _rocket_lock: игровой цикл
 # и эндпоинты (ставка/кэшаут) работают в одном процессе, а синхронные списания
 # и начисления Stars уходят в отдельные потоки (asyncio.to_thread), поэтому
-# блокировка нужна ровно как в Mines/auction (см. _mines_lock).
+# блокировка нужна ровно как в Mines (см. _mines_lock).
 rocket_room: dict = {
     'status': 'waiting',            # waiting | flying | crashed
     'round_id': 0,                  # номер раунда (waiting+flying+crashed)
@@ -1885,15 +1883,6 @@ async def api_broadcast(
 #                   поэтому нужен и «голый» вариант).
 app.include_router(admin_router)
 app.include_router(admin_router, prefix="/api", include_in_schema=False)
-
-
-# ---------------------------------------------------------------------------
-# 5b. Горячий Аукцион (лот + ставки) — та же схема двойного префикса, что и админка:
-#   /auction/*      — прямой доступ к бэкенду (dev, docker network);
-#   /api/auction/*  — прод через nginx (срезает /api/ при проксировании).
-# ---------------------------------------------------------------------------
-app.include_router(auction_router)
-app.include_router(auction_router, prefix="/api", include_in_schema=False)
 
 
 # ---------------------------------------------------------------------------
