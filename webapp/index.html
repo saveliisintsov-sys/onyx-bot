@@ -158,39 +158,43 @@
                         </div>
 
                         <!-- Подарочные коробки (Mines 5x5) -->
-                        <div class="menu-card streak-card mines-menu-card" onclick="navigateTo('mines')">
+                        <div class="menu-card streak-card mines-menu-card card-mines" onclick="navigateTo('mines')">
+                            <span class="card-badge card-badge-gold">BONUS</span>
                             <div class="menu-card-info">
                                 <h3>ПОДАРОЧНЫЕ КОРОБКИ</h3>
                                 <p id="mines-card-sub">Открывай коробки — забирай Stars</p>
                             </div>
-                            <div class="menu-card-icon">🎁</div>
+                            <div class="menu-card-icon card-icon-sway">🎁</div>
                         </div>
 
                         <!-- Ежедневная серия (Daily Streak) -->
-                        <div class="menu-card streak-card" onclick="openStreakModal()">
+                        <div class="menu-card streak-card card-streak" onclick="openStreakModal()">
+                            <span class="card-badge card-badge-fire">x7</span>
                             <div class="menu-card-info">
                                 <h3>ЕЖЕДНЕВНАЯ СЕРИЯ</h3>
                                 <p id="streak-card-sub">Заходи каждый день за Stars</p>
                             </div>
-                            <div class="menu-card-icon">🔥</div>
+                            <div class="menu-card-icon card-icon-pulse">🔥</div>
                         </div>
 
                         <!-- Реферальная программа (Referrals) -->
-                        <div class="menu-card streak-card referral-card" onclick="openReferrals()">
+                        <div class="menu-card streak-card referral-card card-referral" onclick="openReferrals()">
+                            <span class="card-badge card-badge-emerald">+100⭐</span>
                             <div class="menu-card-info">
                                 <h3>ПРИГЛАСИ ДРУЗЕЙ</h3>
                                 <p id="referral-card-sub">+100 ⭐ за каждого друга</p>
                             </div>
-                            <div class="menu-card-icon">🤝</div>
+                            <div class="menu-card-icon card-icon-beat">🤝</div>
                         </div>
 
                         <!-- CRYPTO ROCKET (Crash) — мультиплеерный азартный режим -->
-                        <div class="menu-card streak-card rocket-card" onclick="navigateTo('rocket')">
+                        <div class="menu-card streak-card rocket-card card-rocket" onclick="navigateTo('rocket')">
+                            <span class="card-badge card-badge-violet">HOT</span>
                             <div class="menu-card-info">
                                 <h3>CRYPTO ROCKET</h3>
                                 <p id="rocket-card-sub">Забери множитель до падения</p>
                             </div>
-                            <div class="menu-card-icon">🚀</div>
+                            <div class="menu-card-icon card-icon-float">🚀</div>
                         </div>
                     </div>
                 </div>
