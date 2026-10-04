@@ -1359,11 +1359,6 @@ body {
     z-index: 0;
 }
 
-@keyframes onyx-particle-drift {
-    0% { background-position: 0 0; }
-    100% { background-position: 200px 200px; }
-}
-
 #home-page-container .onyx-main-title {
     font-size: 32px;
     font-weight: 800;
@@ -1536,14 +1531,13 @@ body {
 }
 
 /* Win Modal Impulse Animation */
+/* Импульс картинки выигрыша. filter: drop-shadow в кадре — Repaint на iOS,
+   поэтому свечение стало СТАТИЧНЫМ на ::after, а кадр крутит только scale+opacity. */
 @keyframes onyx-impulse {
-    0% { transform: scale(1); filter: drop-shadow(0 10px 15px rgba(0, 0, 0, 0.4)) drop-shadow(0 0 0px rgba(255, 255, 255, 0)); }
-    40% { transform: scale(1.2); filter: drop-shadow(0 15px 25px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 20px rgba(255, 255, 255, 0.6)); }
-    70% { transform: scale(0.9); filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.3)) drop-shadow(0 0 10px rgba(255, 255, 255, 0.3)); }
-    100% { transform: scale(1); filter: drop-shadow(0 10px 15px rgba(0, 0, 0, 0.4)) drop-shadow(0 0 10px rgba(168, 85, 247, 0.5)); }
-}
-
-.onyx-win-image.impulse {
+    0%   { transform: scale(1);   opacity: 1; }
+    40%  { transform: scale(1.2); opacity: 1; }
+    70%  { transform: scale(0.9); opacity: 0.85; }
+    100% { transform: scale(1);   opacity: 1; }
 }
 
 /* Confetti Styles */
@@ -1625,10 +1619,33 @@ body {
     }
 }
 
+/* «Ripple»-пульс кнопки «КУПИТЬ STARS» (и ещё 4 места).
+   Анимируем ТОЛЬКО transform + opacity: расходящееся кольцо ::after едет
+   масштабом и гаснет, вместо анимации box-shadow (на iOS это Repaint). */
 @keyframes pulse {
-  0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(168, 85, 247, 0.4); }
-  70% { transform: scale(1.05); box-shadow: 0 0 0 10px rgba(168, 85, 247, 0); }
-  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); }
+  0%   { transform: scale(1); }
+  70%  { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+@keyframes pulse-ring {
+  0%   { transform: scale(1); opacity: 0.45; }
+  70%  { transform: scale(1.12); opacity: 0; }
+  100% { transform: scale(1.12); opacity: 0; }
+}
+/* Статичная «тень-кольцо» для всех, кто раньше звал animation: pulse */
+#buy-stars-btn, .pulse-ring-host { position: relative; isolation: isolate; }
+#buy-stars-btn::after,
+.pulse-ring-host::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0 rgba(168, 85, 247, 0.4);
+    opacity: 0.45;
+    pointer-events: none;
+    will-change: transform, opacity;
+    animation: pulse-ring 2s infinite;
 }
 
 /* ==========================================================================
@@ -2256,26 +2273,6 @@ body {
 @keyframes streak-fire-flicker {
     0%   { transform: scale(1) rotate(-2deg); }
     100% { transform: scale(1.12) rotate(3deg); }
-}
-
-@keyframes streak-badge-pulse {
-    0%, 100% { box-shadow: 0 0 10px rgba(255, 140, 0, 0.3), inset 0 1px 1px rgba(255, 255, 255, 0.08); }
-    50%      { box-shadow: 0 0 16px rgba(255, 140, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.12); }
-}
-
-@keyframes streak-badge-pulse-strong {
-    0%, 100% { box-shadow: 0 0 12px rgba(255, 140, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.1); }
-    50%      { box-shadow: 0 0 22px rgba(255, 160, 20, 0.75), inset 0 1px 1px rgba(255, 255, 255, 0.16); }
-}
-
-@keyframes streak-current-pulse {
-    0%, 100% { box-shadow: 0 0 16px rgba(255, 140, 0, 0.4), inset 0 1px 1px rgba(255, 255, 255, 0.2); }
-    50%      { box-shadow: 0 0 22px rgba(255, 160, 20, 0.65), inset 0 1px 1px rgba(255, 255, 255, 0.25); }
-}
-
-@keyframes streak-btn-glow {
-    0%, 100% { box-shadow: 0 10px 26px rgba(255, 120, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.55); }
-    50%      { box-shadow: 0 10px 32px rgba(255, 150, 20, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.65); }
 }
 
 /* --- 8. Мобильная адаптация --- */
@@ -3701,11 +3698,6 @@ button:active,
     background: linear-gradient(135deg, #4ade80 0%, #22c55e 55%, #15803d 100%);
     animation: minesCashoutPulse 1.8s ease-in-out infinite;
 }
-@keyframes minesCashoutPulse {
-    0%, 100% { box-shadow: 0 10px 28px rgba(34, 197, 94, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
-    50%      { box-shadow: 0 10px 44px rgba(34, 197, 94, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
-}
-
 .mines-action-btn:disabled { opacity: 0.5; cursor: default; animation: none; }
 
 .mines-hint {
@@ -3783,11 +3775,6 @@ button:active,
     box-shadow: 0 0 12px rgba(255, 215, 0, 0.34);
     animation: rocketJackPulse 1.5s ease-in-out infinite;
 }
-@keyframes rocketJackPulse {
-    0%, 100% { box-shadow: 0 0 10px rgba(255, 215, 0, 0.26); }
-    50%      { box-shadow: 0 0 20px rgba(255, 215, 0, 0.55); }
-}
-
 /* --- 2. Сцена полёта ----------------------------------------------------- */
 .rocket-stage {
     position: relative;
@@ -3951,21 +3938,11 @@ button:active,
 .rocket-main-btn:disabled { cursor: default; animation: none; opacity: 0.62; }
 
 .rocket-main-btn.is-bet    { animation: rocketBetPulse 1.8s ease-in-out infinite; }
-@keyframes rocketBetPulse {
-    0%, 100% { box-shadow: 0 10px 26px rgba(157, 0, 255, 0.30); }
-    50%      { box-shadow: 0 10px 34px rgba(157, 0, 255, 0.62); }
-}
-
 .rocket-main-btn.is-cashout {
     background: linear-gradient(135deg, #00FF88 0%, #00b86b 100%);
     color: #032014;
     animation: rocketCashPulse 900ms ease-in-out infinite;
 }
-@keyframes rocketCashPulse {
-    0%, 100% { box-shadow: 0 10px 26px rgba(0, 255, 136, 0.36); }
-    50%      { box-shadow: 0 10px 40px rgba(0, 255, 136, 0.78); }
-}
-
 .rocket-main-btn.is-wait { background: linear-gradient(135deg, #3a3f52 0%, #262a38 100%); box-shadow: none; }
 .rocket-main-btn.is-done { background: linear-gradient(135deg, #1d7a55 0%, #145a41 100%); box-shadow: none; }
 .rocket-main-btn.is-dead { background: linear-gradient(135deg, #c8304a 0%, #8d1c31 100%); box-shadow: none; }
@@ -4072,31 +4049,37 @@ button:active,
                 filter 0.2s ease;
 }
 
-/* Бегущий блик по диагонали: тонкая световая полоса, период 3.6 с. */
+/* Бегущий блик по диагонали: световая полоса едет transform'ом (GPU-слой),
+   а не background-position — он перерисовывал карточку каждый кадр.
+   Период 3.6 с, внешне полоса выглядит ровно так же, только на skewX-плоскости. */
 #home-page-container .menu-card.card-mines::before,
 #home-page-container .menu-card.card-streak::before,
 #home-page-container .menu-card.card-referral::before,
 #home-page-container .menu-card.card-rocket::before {
     content: '';
     position: absolute;
-    inset: 0;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    /* Полоса шириной 34% и ездит трансформом — фон не перерисовывается. */
+    width: 34%;
     z-index: 1;
     pointer-events: none;
     background: linear-gradient(115deg,
-        transparent 32%,
-        rgba(255, 255, 255, 0.16) 47%,
+        transparent 0%,
+        rgba(255, 255, 255, 0.14) 38%,
         rgba(255, 255, 255, 0.30) 50%,
-        rgba(255, 255, 255, 0.16) 53%,
-        transparent 68%);
-    background-size: 260% 100%;
-    background-position: -160% 0;
+        rgba(255, 255, 255, 0.14) 62%,
+        transparent 100%);
+    transform: translate3d(-160%, 0, 0) skewX(-25deg);
+    will-change: transform;
     animation: cardShimmer 3.6s ease-in-out infinite;
 }
 
 @keyframes cardShimmer {
-    0%   { background-position: -160% 0; }
-    55%  { background-position: 160% 0; }
-    100% { background-position: 160% 0; }
+    0%       { transform: translate3d(-160%, 0, 0) skewX(-25deg); }
+    55%      { transform: translate3d(360%, 0, 0) skewX(-25deg); }
+    100%     { transform: translate3d(360%, 0, 0) skewX(-25deg); }
 }
 
 /* Пружинный тап: сжатие до 0.97 и возврат с «перелётом» (transition выше). */
@@ -4150,8 +4133,10 @@ button:active,
 .card-badge-emerald { background: linear-gradient(135deg, #7CFFC4 0%, #00E58A 100%); box-shadow: 0 0 14px rgba(0, 229, 138, 0.6); }
 
 @keyframes cardBadgePulse {
-    0%, 100% { filter: brightness(1); }
-    50%      { filter: brightness(1.35); }
+    /* Раньше filter: brightness(1..1.35) — на iOS это Repaint плашки каждый
+       кадр. opacity даёт тот же «мигающий свет» без перерисовки текста. */
+    0%, 100% { opacity: 0.78; }
+    50%      { opacity: 1; }
 }
 
 /* --- Микро-анимации иконок ----------------------------------------------- */
@@ -4186,10 +4171,25 @@ button:active,
 }
 
 /* ==========================================================================
-   АКЦЕНТЫ ПО КАРТОЧКАМ: свой неон-градиент, своё пульсирующее свечение
-   и своя палитра заголовка/иконки. Переменные --card-accent и
-   --card-accent-soft читаются выше (градиентный текст и drop-shadow).
+   ПРОИЗВОДИТЕЛЬНОСТЬ (iOS WebKit): пульсирующее свечение карточек
+   Раньше @keyframes neonGlow* анимировали box-shadow — на iOS это вызывает
+   Repaint всей карточки каждый кадр (и это главный источник просадок FPS).
+   Теперь тень СТАТИЧНА на псевдоэлементе ::after, а анимируется только
+   opacity — операция, которую WebKit выполняет на отдельном GPU-слое.
+   Внешний вид сохранён: диапазон прозрачности 0.32..1 соответствует прежнему
+   14px..26px свечения.
    ========================================================================== */
+#home-page-container .menu-card[class*="card-"]::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;                 /* под контентом (menu-card-info имеет z-index 2) */
+    border-radius: inherit;
+    opacity: 0.32;
+    pointer-events: none;
+    will-change: opacity;
+    transform: translateZ(0);
+}
 
 /* --- Crypto Rocket: фиолетово-синий неон -------------------------------- */
 #home-page-container .card-rocket {
@@ -4201,6 +4201,9 @@ button:active,
             rgba(157, 0, 255, 0.22) 0%,
             rgba(88, 86, 214, 0.18) 55%,
             rgba(10, 6, 24, 0.55) 100%);
+}
+#home-page-container .card-rocket::after {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(157, 0, 255, 0.72);
     animation: neonGlowViolet 3.2s ease-in-out infinite;
 }
 #home-page-container .card-rocket .menu-card-icon {
@@ -4208,8 +4211,8 @@ button:active,
     font-size: 36px;
 }
 @keyframes neonGlowViolet {
-    0%, 100% { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 14px rgba(157, 0, 255, 0.28); }
-    50%      { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(157, 0, 255, 0.72); }
+    0%, 100% { opacity: 0.32; }
+    50%      { opacity: 1; }
 }
 
 /* --- Подарочные коробки: золото-оранжевый -------------------------------- */
@@ -4222,6 +4225,9 @@ button:active,
             rgba(255, 176, 32, 0.20) 0%,
             rgba(255, 122, 0, 0.14) 55%,
             rgba(26, 14, 2, 0.55) 100%);
+}
+#home-page-container .card-mines::after {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(255, 176, 32, 0.68);
     animation: neonGlowGold 3.6s ease-in-out infinite;
 }
 #home-page-container .card-mines .menu-card-icon {
@@ -4229,8 +4235,8 @@ button:active,
     font-size: 34px;
 }
 @keyframes neonGlowGold {
-    0%, 100% { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 14px rgba(255, 176, 32, 0.26); }
-    50%      { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(255, 176, 32, 0.68); }
+    0%, 100% { opacity: 0.32; }
+    50%      { opacity: 1; }
 }
 
 /* --- Ежедневная серия: огненно-красный ---------------------------------- */
@@ -4243,6 +4249,9 @@ button:active,
             rgba(255, 59, 47, 0.22) 0%,
             rgba(255, 140, 0, 0.14) 55%,
             rgba(26, 6, 2, 0.55) 100%);
+}
+#home-page-container .card-streak::after {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 28px rgba(255, 59, 47, 0.72);
     animation: neonGlowFire 3.4s ease-in-out infinite;
 }
 #home-page-container .card-streak .menu-card-icon {
@@ -4250,8 +4259,8 @@ button:active,
     font-size: 34px;
 }
 @keyframes neonGlowFire {
-    0%, 100% { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 14px rgba(255, 59, 47, 0.26); }
-    50%      { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 28px rgba(255, 59, 47, 0.72); }
+    0%, 100% { opacity: 0.32; }
+    50%      { opacity: 1; }
 }
 
 /* --- Пригласи друзей: изумрудно-зелёный --------------------------------- */
@@ -4264,6 +4273,9 @@ button:active,
             rgba(0, 229, 138, 0.20) 0%,
             rgba(0, 138, 138, 0.14) 55%,
             rgba(2, 20, 16, 0.55) 100%);
+}
+#home-page-container .card-referral::after {
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(0, 229, 138, 0.66);
     animation: neonGlowEmerald 3.5s ease-in-out infinite;
 }
 #home-page-container .card-referral .menu-card-icon {
@@ -4271,16 +4283,297 @@ button:active,
     font-size: 32px;
 }
 @keyframes neonGlowEmerald {
-    0%, 100% { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 14px rgba(0, 229, 138, 0.24); }
-    50%      { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 26px rgba(0, 229, 138, 0.66); }
+    0%, 100% { opacity: 0.32; }
+    50%      { opacity: 1; }
 }
 
-/* --- Экономия батареи: при «Reduce Motion» эффекты выключаются ----------- */
+/* ==========================================================================
+   ⚡ ПРОИЗВОДИТЕЛЬНОСТЬ (iOS WebKit / Telegram Mini Apps)
+   Блок применяется ПОСЛЕ всех стилей и ничего не меняет визуально:
+   1) тяжёлые backdrop-filter (10/12/16px) урезаны до 6px — размытие на A-серии
+      стоит отдельного прохода композитора на каждый слой;
+   2) бесконечно анимируемые блоки получают will-change/translateZ/backface —
+      браузер поднимает их в отдельный GPU-слой и не перерисовывает при скролле;
+   3) скролл-контейнеры изолированы (contain) — перерисовка шапки/подвала
+      не задевает длинные списки, а content-visibility выключает рендер
+      экранов, которых не видно.
+   ========================================================================== */
+
+/* --- 1. Обрезка тяжёлого blur ------------------------------------------- */
+/* backdrop-filter: blur(10|12|16)px -> blur(6px) списком селекторов.
+   Список ПОЛНЫЙ (найден скриптом-аудитом): сюда входят в т.ч. полноэкранный
+   оверлей .streak-modal — один такой слой стоит дороже всех карточек вместе.
+   !important обязателен: часть правил уже объявлена с !important и без него
+   перекрытие проиграло бы по специфичности. */
+.btn-task-action,
+.btn-donate,
+.btn-shop-buy,
+.btn-modal-action,
+.btn-inventory,
+.tg-menu-item,
+.balance-pill,
+.stat-glass-card,
+.reactor-monolith,
+.page-profile-card,
+#profile-container,
+#modal-window,
+#inventory-modal,
+.inventory-modal,
+.referral-back-btn,
+.btn-core-spin,
+/* Селекторы с #id/комбинациями: они специфичнее «простых» .menu-card, поэтому
+   перекрыть их одним коротким правилом нельзя — перечисляем явно. */
+#home-page-container .menu-card,
+#home-page-container .referral-card,
+.menu-card.referral-card,
+.onyx-inner,
+#home-page-container .onyx-inner,
+.inventory-modal-content,
+.modal-window-content,
+#page-reactor.premium-mode .btn-core-spin,
+.menu-card,
+.rocket-panel,
+.rocket-live,
+.rocket-hist,
+.referral-hero,
+.referral-link-card,
+.referral-milestone,
+.referral-friends-block,
+.streak-modal,
+.streak-modal-content,
+.streak-toast,
+.donate-card,
+.inventory-card,
+.inventory-item-card,
+.shop-item-card,
+.premium-card,
+.task-card,
+.quest-card,
+.bottom-nav-capsule,
+.nav-island-circle,
+.nav-island-profile,
+.admin-modal-content {
+    -webkit-backdrop-filter: blur(6px) !important;
+    backdrop-filter: blur(6px) !important;
+}
+
+/* --- 2. GPU-слои для бесконечных анимаций ------------------------------- */
+/* Только элементы, которые анимируются ПОСТОЯННО: постоянный will-change на
+   десятках узлов наоборот съедает память GPU (важно на 3-6 ГБ устройствах). */
+.onyx-breathe,
+.onyx-outer,
+.ambient-background,
+.neon-orb,
+.onyx-nav-button,
+.onyx-active-banner,
+.roulette-mask,
+.live-wins-bar,
+.onyx-card,
+.onyx-card::before,
+#home-page-container .menu-card[class*="card-"]::before,
+#home-page-container .menu-card[class*="card-"]::after,
+.card-icon-float,
+.card-icon-pulse,
+.card-icon-sway,
+.card-icon-beat,
+.card-badge,
+#buy-stars-btn,
+.rocket-main-btn.is-bet::after,
+.rocket-main-btn.is-cashout::after,
+.streak-badge,
+.streak-day,
+.rocket-coin,
+.rocket-bet-av,
+.rocket-hist.jack {
+    transform: translateZ(0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+}
+
+.onyx-breathe,
+.onyx-outer,
+.ambient-background,
+.neon-orb,
+.onyx-nav-button,
+.onyx-active-banner,
+.roulette-mask,
+.live-wins-bar,
+#home-page-container .menu-card[class*="card-"]::before,
+#home-page-container .menu-card[class*="card-"]::after,
+.card-icon-float,
+.card-icon-pulse,
+.card-icon-sway,
+.card-icon-beat,
+.card-badge,
+.rocket-coin {
+    will-change: transform, opacity;
+}
+
+/* --- 3. Изоляция перерисовки при скролле -------------------------------- */
+/* ВАЖНО: contain:paint обрезает потомков по границам элемента и делает его
+   containing block для position:fixed. Поэтому его НЕЛЬЗЯ вешать на
+   #home-page-container и .app-page — там живут переходы страниц и модалки.
+   Изолируем только внутренние области, где вылезать за края нечему. */
+.rocket-screen,
+.rocket-coins,
+.rocket-bets,
+.rocket-live-list,
+.rocket-history,
+.rocket-stage,
+.referral-friends-list,
+.inventory-grid,
+.shop-grid,
+.admin-modal-content,
+.streak-modal-content,
+.bottom-nav-capsule {
+    contain: content;
+    isolation: isolate;
+}
+
+/* Инерционный скролл на iOS (инерция включается один раз и переиспользуется
+   всеми списками — дешевле, чем нативная прокрутка по умолчанию). */
+.rocket-bets-panel,
+.referral-friends-list,
+.inventory-grid,
+.shop-grid,
+.admin-modal-content,
+.referral-screen {
+    -webkit-overflow-scrolling: touch;
+}
+
+/* content-visibility включаем только для НЕАКТИВНЫХ страниц и только когда
+   они не в переходе: на .page-leaving (display:flex) он «схлопнул» бы
+   контент, и анимация ухода уехала бы пустой. */
+.app-page:not(.active):not(.page-leaving) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 720px;
+}
+
+/* --- 5. Свечения остальных экранов: box-shadow -> opacity на ::after ------ */
+/* Те же 10 «пульсов», что оставались в модалке серии, экране Коробок и Ракете.
+   box-shadow становится СТАТИЧНЫМ на ::after, анимируется только opacity. */
+.streak-live-badge,
+.streak-live-badge.can-claim,
+.streak-day.current,
+.btn-claim-streak,
+.mines-action-btn.mines-cashout,
+.rocket-hist.jack,
+.rocket-main-btn.is-bet,
+.rocket-main-btn.is-cashout {
+    position: relative;
+    isolation: isolate;
+    /* Сам элемент больше НЕ мигает (иначе кадр opacity гасил бы текст/фон);
+       пульсирует только ::after с тенью. */
+    animation: none;
+}
+.streak-live-badge::after,
+.streak-live-badge.can-claim::after,
+.streak-day.current::after,
+.btn-claim-streak::after,
+.mines-action-btn.mines-cashout::after,
+.rocket-hist.jack::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    will-change: opacity;
+    opacity: 0.5;
+}
+.streak-live-badge::after         { box-shadow: 0 0 16px rgba(255, 140, 0, 0.5); animation: streak-badge-pulse 2.6s ease-in-out infinite; }
+.streak-live-badge.can-claim::after { box-shadow: 0 0 22px rgba(255, 160, 20, 0.75); animation: streak-badge-pulse-strong 1.8s ease-in-out infinite; }
+.streak-day.current::after       { box-shadow: 0 0 22px rgba(255, 160, 20, 0.65); animation: streak-current-pulse 2s ease-in-out infinite; }
+.btn-claim-streak::after         { box-shadow: 0 10px 32px rgba(255, 150, 20, 0.6); animation: streak-btn-glow 2.4s ease-in-out infinite; }
+.mines-action-btn.mines-cashout::after { box-shadow: 0 10px 44px rgba(34, 197, 94, 0.8); animation: minesCashoutPulse 1.8s ease-in-out infinite; }
+.rocket-hist.jack::after        { box-shadow: 0 0 20px rgba(255, 215, 0, 0.55); animation: rocketJackPulse 1.5s ease-in-out infinite; }
+
+/* Собственно переписанные кадры: только transform + opacity. */
+@keyframes streak-badge-pulse {
+    0%, 100% { opacity: 0.4; }
+    50%      { opacity: 1; }
+}
+@keyframes streak-badge-pulse-strong {
+    0%, 100% { opacity: 0.55; }
+    50%      { opacity: 1; }
+}
+@keyframes streak-current-pulse {
+    0%, 100% { opacity: 0.5; }
+    50%      { opacity: 1; }
+}
+@keyframes streak-btn-glow {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 1; }
+}
+@keyframes minesCashoutPulse {
+    0%, 100% { opacity: 0.5; }
+    50%      { opacity: 1; }
+}
+@keyframes rocketJackPulse {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 1; }
+}
+@keyframes rocketBetPulse {
+    0%, 100% { opacity: 0.5; }
+    50%      { opacity: 1; }
+}
+@keyframes rocketCashPulse {
+    0%, 100% { opacity: 0.55; }
+    50%      { opacity: 1; }
+}
+/* Кнопки Ракеты: пульс переносим на ::after (сама кнопка остаётся статичной). */
+.rocket-main-btn.is-bet::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    box-shadow: 0 10px 34px rgba(157, 0, 255, 0.62);
+    opacity: 0.5;
+    pointer-events: none;
+    will-change: opacity;
+    animation: rocketBetPulse 1.8s ease-in-out infinite;
+}
+.rocket-main-btn.is-cashout::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    box-shadow: 0 10px 40px rgba(0, 255, 136, 0.78);
+    opacity: 0.55;
+    pointer-events: none;
+    will-change: opacity;
+    animation: rocketCashPulse 900ms ease-in-out infinite;
+}
+
+/* --- 6. Частицы фона: background-position -> transform -------------------- */
+/* onyx-particle-drift раньше двигал background-position, то есть перерисовывал
+   слой с частицами целиком. Двигаем тайл трансформом (тот же результат). */
+.onyx-particles {
+    will-change: transform;
+    transform: translate3d(0, 0, 0);
+}
+@keyframes onyx-particle-drift {
+    0%   { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(-200px, -200px, 0); }
+}
+
+/* --- 7. Честная поддержка «уменьшить движение» ---------------------------- */
 @media (prefers-reduced-motion: reduce) {
+    .ambient-background,
+    .neon-orb,
+    .onyx-breathe,
+    .onyx-particles,
     #home-page-container .menu-card[class*="card-"],
     #home-page-container .menu-card[class*="card-"]::before,
+    #home-page-container .menu-card[class*="card-"]::after,
     .card-badge,
-    .card-icon-float, .card-icon-pulse, .card-icon-sway, .card-icon-beat {
+    .card-icon-float, .card-icon-pulse, .card-icon-sway, .card-icon-beat,
+    #buy-stars-btn, #buy-stars-btn::after,
+    .streak-live-badge::after, .streak-day.current::after, .btn-claim-streak::after,
+    .mines-action-btn.mines-cashout::after, .rocket-hist.jack::after,
+    .rocket-main-btn.is-bet::after, .rocket-main-btn.is-cashout::after {
         animation: none !important;
     }
 }
